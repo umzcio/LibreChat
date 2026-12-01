@@ -33,6 +33,9 @@ import type { SetStateAction } from 'react';
 /** Equivalent to Recoil's `RecoilState<T>` */
 export type RecoilState<T> = WritableAtom<T, [SetStateAction<T>], void>;
 
+/** Equivalent to Recoil's `RecoilValue<T>` (readable atom or selector) */
+export type RecoilValue<T> = Atom<T>;
+
 /** Equivalent to Recoil's `SetterOrUpdater<T>` */
 export type SetterOrUpdater<T> = (valOrUpdater: SetStateAction<T>) => void;
 

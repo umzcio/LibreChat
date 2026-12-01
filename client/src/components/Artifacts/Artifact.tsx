@@ -1,28 +1,42 @@
-import React, { useEffect, useCallback, useRef, useState } from 'react';
-import throttle from 'lodash/throttle';
+import { useContext, useEffect, useMemo, useRef } from 'react';
 import { visit } from 'unist-util-visit';
-import { useSetAtom } from 'jotai';
 import { useLocation } from 'react-router-dom';
-import { useIsPartsPreview } from '@librechat/chat/react';
-import type { Pluggable } from 'unified';
+import { ArtifactRevisionsContext, useIsPartsPreview } from '@librechat/chat/react';
+import type { Extension } from 'mdast-util-from-markdown';
+import type { ReactNode } from 'react';
+import type { Plugin } from 'unified';
+import type { Root } from 'mdast';
 import type { Artifact } from '~/common';
-import { useMessageContext } from '~/Providers';
-import { logger, extractContent, isArtifactRoute } from '~/utils';
+import { useMessageContext, useArtifactContext } from '~/Providers';
+import { extractContent, isArtifactRoute } from '~/utils';
 import { normalizeArtifactType } from '~/utils/artifacts';
-import { artifactsState } from '~/store/artifacts';
 import ArtifactButton from './ArtifactButton';
+
+/** An implicitly closed container has no second fence token, even when it parses at EOF. */
+const trackClosers: Extension = {
+  exit: {
+    directiveContainerFence(token) {
+      const node = this.stack.at(-1);
+      if (
+        node?.type === 'containerDirective' &&
+        node.name === 'artifact' &&
+        node.position?.start.offset !== token.start.offset
+      ) {
+        node.data = { ...node.data, artifactCloseOffset: token.end.offset };
+      }
+    },
+  },
+};
 
 interface AstNode {
   type: string;
-  name?: string;
   value?: string;
   children?: AstNode[];
-  attributes?: Record<string, string>;
-  data?: Record<string, unknown>;
 }
 
 const blockTypes = new Set(['paragraph', 'html', 'heading', 'blockquote', 'code', 'thematicBreak']);
 
+/** Raw text of an `artifact-update` directive's body, keeping block boundaries as newlines. */
 function extractRawText(nodes: AstNode[]): string {
   const parts: string[] = [];
   for (const node of nodes) {
@@ -38,145 +52,118 @@ function extractRawText(nodes: AstNode[]): string {
   return parts.join('');
 }
 
-export const artifactPlugin: Pluggable = () => {
-  return (tree) => {
-    let artifactCounter = 0;
+type Completion = 'open' | 'closing' | 'closed';
+
+export const artifactPlugin: Plugin<[], Root> = function () {
+  const data = this.data() as { fromMarkdownExtensions?: Array<Extension | Extension[]> };
+  (data.fromMarkdownExtensions ??= []).push(trackClosers);
+
+  return (tree, file) => {
     visit(tree, ['textDirective', 'leafDirective', 'containerDirective'], (node, index, parent) => {
       if (node.type === 'textDirective') {
-        const replacementText = `:${node.name}`;
         if (parent && Array.isArray(parent.children) && typeof index === 'number') {
-          parent.children[index] = {
-            type: 'text',
-            value: replacementText,
-          };
+          parent.children[index] = { type: 'text', value: `:${node.name}` };
         }
+        return;
+      }
+      if (node.type !== 'leafDirective' && node.type !== 'containerDirective') {
+        return;
       }
       if (node.name === 'artifact-update') {
-        const rawContent = Array.isArray(node.children)
-          ? extractRawText(node.children as AstNode[])
-          : '';
         node.data = {
+          ...node.data,
           hName: 'artifact-update',
           hProperties: {
             ...node.attributes,
-            rawContent,
+            rawContent: extractRawText(node.children as AstNode[]),
           },
-          ...node.data,
         };
         node.children = [];
-        return node;
+        return;
       }
       if (node.name !== 'artifact') {
         return;
       }
-      if (Array.isArray(node.children)) {
-        node.children = node.children.filter(
-          (child: { type: string }) => child.type === 'code',
-        );
+      let artifactCompletion: Completion = 'open';
+      const close = node.data?.artifactCloseOffset;
+      if (node.type === 'leafDirective') {
+        artifactCompletion = 'closed';
+      } else if (typeof close === 'number') {
+        artifactCompletion = close < String(file.value).length ? 'closed' : 'closing';
       }
-      const stableIndex = artifactCounter++;
       node.data = {
-        hName: node.name,
-        hProperties: { ...node.attributes, stableIndex: String(stableIndex) },
         ...node.data,
+        hName: 'artifact',
+        hProperties: { ...node.attributes, artifactCompletion },
       };
-      return node;
     });
   };
 };
 
-const defaultTitle = 'untitled';
-const defaultType = 'unknown';
-const defaultIdentifier = 'lc-no-identifier';
+interface ArtifactProps {
+  title?: string;
+  type?: string;
+  identifier?: string;
+  artifactCompletion?: Completion;
+  children?: ReactNode;
+  node?: unknown;
+}
 
 export function Artifact({
-  node: _node,
-  ...props
-}: Artifact & {
-  stableIndex?: string;
-  children: React.ReactNode | { props: { children: React.ReactNode } };
-  node: unknown;
-}) {
-  const location = useLocation();
-  /** A picture of a row drawn elsewhere: the row itself registers the artifact. */
+  title,
+  type,
+  identifier,
+  artifactCompletion = 'closed',
+  children,
+}: ArtifactProps) {
+  const { pathname } = useLocation();
   const isPreview = useIsPartsPreview();
-  const { messageId } = useMessageContext();
-  const artifactIndex = props.stableIndex != null ? parseInt(props.stableIndex, 10) : 0;
+  const { messageId, isSubmitting, isLatestMessage, nextType } = useMessageContext();
+  const { getNextIndex, resetCounter, provisionalEnd } = useArtifactContext();
+  const index = useRef(getNextIndex(false)).current;
+  const revision = useContext(ArtifactRevisionsContext)?.[index] ?? 0;
+  useEffect(resetCounter);
 
-  const setArtifacts = useSetAtom(artifactsState);
-  const [artifact, setArtifact] = useState<Artifact | null>(null);
-
-  const throttledUpdateRef = useRef(
-    throttle((updateFn: () => void) => {
-      updateFn();
-    }, 25),
+  const streaming = isSubmitting === true && isLatestMessage !== false && nextType == null;
+  const complete =
+    artifactCompletion === 'closed' ||
+    (artifactCompletion === 'closing' && !(streaming && provisionalEnd));
+  const displayTitle = title ?? 'untitled';
+  const normalizedType = normalizeArtifactType(type ?? 'unknown');
+  const id = `${identifier ?? 'lc-no-identifier'}_${type ?? 'unknown'}_${displayTitle}_${messageId}`
+    .replace(/\s+/g, '_')
+    .toLowerCase();
+  const content = complete ? extractContent(children) : undefined;
+  const artifact = useMemo<Artifact | null>(
+    () =>
+      content == null
+        ? null
+        : {
+            id,
+            identifier,
+            title: displayTitle,
+            type: normalizedType,
+            messageId,
+            index,
+            revision,
+            content,
+            lastUpdateTime: Date.now(),
+          },
+    [id, identifier, displayTitle, normalizedType, messageId, index, revision, content],
   );
 
-  const updateArtifact = useCallback(() => {
-    const content = extractContent(props.children);
-    logger.log('artifacts', 'updateArtifact: content.length', content.length);
+  if (title == null && type == null && identifier == null) {
+    return null;
+  }
 
-    const title = props.title ?? defaultTitle;
-    const type = props.type ?? defaultType;
-    const identifier = props.identifier ?? defaultIdentifier;
-    const artifactKey = `${identifier}_${type}_${title}_${messageId}_${artifactIndex}`
-      .replace(/\s+/g, '_')
-      .toLowerCase();
-
-    throttledUpdateRef.current(() => {
-      const now = Date.now();
-      if (artifactKey === `${defaultIdentifier}_${defaultType}_${defaultTitle}_${messageId}_${artifactIndex}`) {
-        return;
-      }
-
-      const currentArtifact: Artifact = {
-        id: artifactKey,
-        identifier,
-        title,
-        type: normalizeArtifactType(type),
-        content,
-        messageId,
-        index: artifactIndex,
-        lastUpdateTime: now,
-      };
-
-      if (isPreview || !isArtifactRoute(location.pathname)) {
-        return setArtifact(currentArtifact);
-      }
-
-      setArtifacts((prevArtifacts) => {
-        if (
-          prevArtifacts?.[artifactKey] != null &&
-          prevArtifacts[artifactKey]?.content === content
-        ) {
-          return prevArtifacts;
-        }
-
-        return {
-          ...prevArtifacts,
-          [artifactKey]: currentArtifact,
-        };
-      });
-
-      setArtifact(currentArtifact);
-    });
-  }, [
-    props.type,
-    props.title,
-    setArtifacts,
-    props.children,
-    props.identifier,
-    messageId,
-    artifactIndex,
-    location.pathname,
-    isPreview,
-  ]);
-
-  useEffect(() => () => throttledUpdateRef.current.cancel(), []);
-
-  useEffect(() => {
-    updateArtifact();
-  }, [updateArtifact]);
-
-  return <ArtifactButton artifact={artifact} />;
+  return (
+    <ArtifactButton
+      artifact={artifact}
+      identifier={identifier}
+      title={title}
+      type={normalizedType}
+      streaming={streaming}
+      canOpen={!isPreview && isArtifactRoute(pathname)}
+    />
+  );
 }

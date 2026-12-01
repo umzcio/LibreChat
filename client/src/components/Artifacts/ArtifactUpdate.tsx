@@ -192,5 +192,15 @@ export function ArtifactUpdate({
     return null;
   }
 
-  return <ArtifactButton artifact={found[1]} />;
+  const [, artifact] = found;
+  return (
+    <ArtifactButton
+      artifact={artifact}
+      identifier={artifact.identifier}
+      title={artifact.title}
+      type={artifact.type ?? ''}
+      streaming={false}
+      canOpen={isArtifactRoute(location.pathname)}
+    />
+  );
 }

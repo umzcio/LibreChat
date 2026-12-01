@@ -1,10 +1,9 @@
-import { useAtomValue } from 'jotai';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRecoilValue } from 'recoil';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileSources, QueryKeys, DynamicQueryKeys, dataService } from 'librechat-data-provider';
 import type { QueryObserverResult, UseQueryOptions } from '@tanstack/react-query';
 import type t from 'librechat-data-provider';
 import {
-  logger,
   addFileToCache,
   getDownloadFilename,
   registerDownloadFilename,
@@ -13,10 +12,31 @@ import {
 import { isEphemeralAgent } from '~/common';
 import store from '~/store';
 
+export function useFileCatalog(filter: t.FileCatalogFilter, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useInfiniteQuery(
+    [QueryKeys.fileCatalog, filter],
+    ({ pageParam, signal }) => dataService.getFileCatalog(filter, pageParam, signal),
+    {
+      enabled: enabled && queriesEnabled,
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+    },
+  );
+}
+
+export function useFileCatalogPreview(search: string, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useQuery(
+    [QueryKeys.fileCatalog, 'preview', search],
+    ({ signal }) => dataService.getFileCatalog({ search, view: 'all' }, undefined, signal),
+    { enabled: enabled && queriesEnabled },
+  );
+}
+
 export const useGetFiles = <TData = t.TFile[] | boolean>(
   config?: UseQueryOptions<t.TFile[], unknown, TData>,
 ): QueryObserverResult<TData, unknown> => {
-  const queriesEnabled = useAtomValue(store.queriesEnabled);
+  const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
   return useQuery<t.TFile[], unknown, TData>([QueryKeys.files], () => dataService.getFiles(), {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -35,7 +55,7 @@ export const useGetRecentFiles = <TData = t.TFile[]>(
   limit: number,
   config?: UseQueryOptions<t.TFile[], unknown, TData>,
 ): QueryObserverResult<TData, unknown> => {
-  const queriesEnabled = useAtomValue(store.queriesEnabled);
+  const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
   return useQuery<t.TFile[], unknown, TData>(
     [QueryKeys.files, 'recent', limit],
     () => dataService.getFiles({ limit }),
@@ -53,7 +73,7 @@ export const useGetAgentFiles = <TData = t.TFile[]>(
   agentId: string | undefined,
   config?: UseQueryOptions<t.TFile[], unknown, TData>,
 ): QueryObserverResult<TData, unknown> => {
-  const queriesEnabled = useAtomValue(store.queriesEnabled);
+  const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
   return useQuery<t.TFile[], unknown, TData>(
     DynamicQueryKeys.agentFiles(agentId ?? ''),
     () => (agentId ? dataService.getAgentFiles(agentId) : Promise.resolve([])),
@@ -115,7 +135,7 @@ export const useFileDownload = (
     ],
     async () => {
       if (!userId || !file_id) {
-        logger.warn('FileDownload', 'No user ID provided for file download');
+        console.warn('No user ID provided for file download');
         return;
       }
       if ((options.direct ?? true) && isDirectDownloadSource(options.source)) {
@@ -137,7 +157,7 @@ export const useFileDownload = (
           decodeURIComponent(response.headers['x-file-metadata']),
         );
         if (!metadata) {
-          logger.warn('FileDownload', 'No metadata found for file download', response.headers);
+          console.warn('No metadata found for file download', response.headers);
           return downloadURL;
         }
 
@@ -147,11 +167,7 @@ export const useFileDownload = (
         );
         addFileToCache(queryClient, metadata);
       } catch (e) {
-        logger.error(
-          'FileDownload',
-          'Error parsing file metadata, skipped updating file query cache',
-          e,
-        );
+        console.error('Error parsing file metadata, skipped updating file query cache', e);
       }
 
       return downloadURL;
@@ -214,7 +230,7 @@ export const useCodeOutputDownload = (url = ''): QueryObserverResult<string> => 
     [QueryKeys.fileDownload, url],
     async () => {
       if (!url) {
-        logger.warn('FileDownload', 'No user ID provided for file download');
+        console.warn('No user ID provided for file download');
         return;
       }
       const response = await dataService.getCodeOutputDownload(url);
