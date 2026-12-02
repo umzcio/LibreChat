@@ -397,6 +397,21 @@ export function useRecoilCallback<Args extends unknown[], Result>(
   /* eslint-enable react-hooks/exhaustive-deps */
 }
 
+/**
+ * Drop-in for `useRecoilTransaction_UNSTABLE`: a synchronous `useRecoilCallback`
+ * without `snapshot`, keyed on `deps` the same way.
+ */
+export function useRecoilTransaction_UNSTABLE<Args extends unknown[], Result>(
+  fn: (iface: {
+    get: RecoilGetRecoilValue;
+    set: RecoilSet;
+    reset: <T>(a: Resettable<T>) => void;
+  }) => (...args: Args) => Result,
+  deps: unknown[] = [],
+): (...args: Args) => Result {
+  return useRecoilCallback(({ get, set, reset }) => fn({ get, set, reset }), deps);
+}
+
 // ---------------------------------------------------------------------------
 // RecoilRoot — pass-through, Jotai uses Provider from jotai at the app root
 // ---------------------------------------------------------------------------
