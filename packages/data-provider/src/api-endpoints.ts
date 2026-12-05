@@ -126,6 +126,9 @@ export const messageToolCallPart = (params: q.ToolCallPartParams) =>
     params,
   );
 
+export const playground = (conversationId: string) =>
+  `${messagesRoot}/playground/${encodeURIComponent(conversationId)}`;
+
 export const messagesBranch = () => `${messagesRoot}/branch`;
 
 const shareRoot = `${BASE_URL}/api/share`;
@@ -180,6 +183,9 @@ export const conversations = (params: q.ConversationListParams) => {
 };
 
 export const conversationById = (id: string) => `${conversationsRoot}/${id}`;
+
+/** The conversation, answered 204 rather than 404 when there is nothing to show yet. */
+export const conversationIfFound = (id: string) => `${conversationsRoot}/${id}?missing=empty`;
 
 export const parentSubagents = (parentConversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(parentConversationId)}/subagents`;
@@ -588,6 +594,9 @@ export const getAllPromptGroups = () => `${prompts()}/all`;
 /* Scheduled chats */
 export const schedules = () => `${BASE_URL}/api/schedules`;
 export const schedule = (id: string) => `${schedules()}/${encodeURIComponent(id)}`;
+/** One page of the caller's runs across their schedules, newest first. */
+export const scheduleRuns = (params: { before?: string; limit?: number } = {}) =>
+  `${schedules()}/runs${buildQuery(params)}`;
 export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
 /** What a schedule of an agent could be allowed, asked before the schedule exists. */
 export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;
@@ -609,6 +618,10 @@ export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
 export const agentEventSubscriptionActivity = (id: string, before?: string) =>
   `${agentEventSubscription(id)}/activity${buildQuery({ before })}`;
 export const agentEventSubscriptionTest = (id: string) => `${agentEventSubscription(id)}/test`;
+export const agentEventActivity = (before?: string) =>
+  `${agentEvents()}/activity${buildQuery({ before })}`;
+export const agentEventSetupActivity = (before?: string) =>
+  `${agentEvents()}/setup/activity${buildQuery({ before })}`;
 export const agentEventSetup = () => `${agentEvents()}/setup`;
 export const agentEventSetupAccess = () => `${agentEventSetup()}/access`;
 export const agentEventSetupConnections = () => `${agentEventSetup()}/connections`;
@@ -617,6 +630,9 @@ export const agentEventSetupConnection = (id: string) =>
   `${agentEventSetupConnections()}/${encodeURIComponent(id)}`;
 export const agentEventSetupUsage = (id: string) => `${agentEventSetupConnection(id)}/usage`;
 export const agentEventSetupSources = () => `${agentEventSetup()}/sources`;
+export const agentEventSetupTokens = () => `${agentEventSetup()}/tokens`;
+export const agentEventSetupToken = (id: string) =>
+  `${agentEventSetupTokens()}/${encodeURIComponent(id)}`;
 export const agentEventSetupSource = (id: string) =>
   `${agentEventSetupSources()}/${encodeURIComponent(id)}`;
 export const agentEventSetupSourceRotate = (id: string) => `${agentEventSetupSource(id)}/rotate`;

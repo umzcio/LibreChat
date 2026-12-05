@@ -21,27 +21,6 @@ const visibleArtifacts = atomWithReset<Record<string, Artifact | undefined> | nu
 visibleArtifacts.debugLabel = 'visibleArtifacts';
 
 /**
- * Per-artifact-id claim used by `ToolArtifactCard` to dedup the same file
- * across tool calls / messages. Holds the unique component-instance key
- * of whichever card most recently mounted for that id; cards whose key
- * doesn't match return `null` so the same chip doesn't render twice.
- *
- * Keyed by `artifact.id` (which is `tool-artifact-${file_id}`), so each
- * card subscribes only to its own slice — adding or removing a claim
- * for one artifact never re-renders cards for unrelated artifacts.
- *
- * Lifetime: atom entries remain in the family map even after a card
- * unmounts (Jotai's atomFamily doesn't GC entries by default). Card
- * unmount resets the value to `null`, so the residual cost per artifact
- * is one key + a `null` value — negligible at typical session scale.
- */
-const toolArtifactClaim = atomFamily((_id: string) => {
-  const a = atom<string | null>(null);
-  a.debugLabel = 'toolArtifactClaim';
-  return a;
-});
-
-/**
  * Per-artifact-id slice of `artifactsState`. Used by `ToolArtifactCard`
  * for self-heal registration: the card subscribes only to its own
  * entry, so the registration effect re-runs deterministically when the
@@ -94,7 +73,6 @@ export {
   currentArtifactId,
   artifactsVisibility,
   visibleArtifacts,
-  toolArtifactClaim,
   artifactByIdSelector,
   previewJustResolved,
 };

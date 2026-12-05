@@ -4,6 +4,7 @@ export enum QueryKeys {
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
   agentChannelWorkspaceTarget = 'agentChannelWorkspaceTarget',
   messages = 'messages',
+  playground = 'playground',
   /* Full content of one tool-call part, fetched when its preview is not enough */
   toolCallPart = 'toolCallPart',
   /* Child calls of a message's subagent transcripts that files reaching it late belong to */
@@ -50,6 +51,7 @@ export enum QueryKeys {
   channelLinks = 'channelLinks',
   agentChannelManifest = 'agentChannelManifest',
   files = 'files',
+  filesPage = 'filesPage',
   fileCatalog = 'fileCatalog',
   trashedFiles = 'trashedFiles',
   fileConfig = 'fileConfig',
@@ -125,6 +127,7 @@ export enum QueryKeys {
   favorites = 'favorites',
   /* Scheduled chats */
   schedules = 'schedules',
+  scheduleRuns = 'scheduleRuns',
   scheduleMCPConsent = 'scheduleMCPConsent',
   scheduleMCPOffer = 'scheduleMCPOffer',
   /* Agent event subscriptions */
@@ -134,6 +137,7 @@ export enum QueryKeys {
   agentEventWatches = 'agentEventWatches',
   agentEventSubscriptionRuns = 'agentEventSubscriptionRuns',
   agentEventSubscriptionActivity = 'agentEventSubscriptionActivity',
+  agentEventActivity = 'agentEventActivity',
   agentEventSetupAccess = 'agentEventSetupAccess',
   agentEventSetupConnections = 'agentEventSetupConnections',
   agentEventSources = 'agentEventSources',
@@ -221,6 +225,8 @@ export enum MutationKeys {
   rotateAgentEventSource = 'rotateAgentEventSource',
   retireAgentEventSource = 'retireAgentEventSource',
   removeAgentEventSource = 'removeAgentEventSource',
+  createAgentEventToken = 'createAgentEventToken',
+  removeAgentEventToken = 'removeAgentEventToken',
   requeueAgentEventDeadLetter = 'requeueAgentEventDeadLetter',
   dismissAgentEventDeadLetter = 'dismissAgentEventDeadLetter',
   deleteAgentApiKey = 'deleteAgentApiKey',
@@ -270,6 +276,7 @@ export enum MutationKeys {
    *  another instance of itself — the pane is remounted when it changes hosts. */
   editArtifact = 'editArtifact',
   deleteMessage = 'deleteMessage',
+  changePlayground = 'changePlayground',
   convoPin = 'convoPin',
   archiveAllConversations = 'archiveAllConversations',
   createSchedule = 'createSchedule',

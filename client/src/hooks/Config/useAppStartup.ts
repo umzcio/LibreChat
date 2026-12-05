@@ -66,9 +66,9 @@ export default function useAppStartup({
     }
   }, [startupConfig?.branding?.favicon]);
 
-  /** Set the default spec's preset as default */
+  /** Set the default spec's preset as default, unless the user pinned a saved preset */
   useEffect(() => {
-    if (defaultPreset && defaultPreset.spec != null) {
+    if (defaultPreset && (defaultPreset.presetId || defaultPreset.spec != null)) {
       return;
     }
 

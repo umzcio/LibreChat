@@ -1,7 +1,7 @@
 import { memo, useState, useCallback, useContext } from 'react';
 import Cookies from 'js-cookie';
-import { useAtom, useStore, useAtomValue } from 'jotai';
 import { buildTree } from 'librechat-data-provider';
+import { useSetAtom, useAtom, useStore, useAtomValue } from 'jotai';
 import { useParams, useNavigate } from 'react-router-dom';
 import { activeSubagentPanel } from '@librechat/chat/react';
 import { SharedSubagentActivityDialog } from '@librechat/chat/components';
@@ -28,6 +28,7 @@ import {
 import { cn, DEFAULT_APP_TITLE, getResponseStatus, selectActiveBranchTail } from '~/utils';
 import { siblingIdxFamily, siblingKey } from '~/components/Chat/Messages/Thread/state';
 import AnalyticsConsentToggle from '../Nav/SettingsTabs/Data/AnalyticsConsent';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useDeploymentThemeOverride } from '~/Providers/DeploymentTheme';
 import { useLocalize, useDocumentTitle, useAuthContext } from '~/hooks';
 import { ThemeSelector, LangSelector } from '~/components/Appearance';
@@ -53,6 +54,7 @@ function SharedView() {
   const { isAuthReady } = useAuthContext();
   const { theme, setTheme } = useContext(ThemeContext);
   const { shareId } = useParams();
+  const run = useSetAtom(runPlaygroundAction);
   const jotaiStore = useStore();
   const [subagentSelection, setSubagentSelection] = useAtom(activeSubagentPanel);
   const {
@@ -128,12 +130,14 @@ function SharedView() {
     if (shareId == null || shareId === '') {
       return;
     }
-    forkSharedConvo({
-      shareId,
-      targetMessageIndex: getActiveTargetIndex(),
-      shareRevision: data?.updatedAt,
-    });
-  }, [shareId, forkSharedConvo, getActiveTargetIndex, data?.updatedAt]);
+    run(() =>
+      forkSharedConvo({
+        shareId,
+        targetMessageIndex: getActiveTargetIndex(),
+        shareRevision: data?.updatedAt,
+      }),
+    );
+  }, [run, shareId, forkSharedConvo, getActiveTargetIndex, data?.updatedAt]);
 
   // configure document title
   const chatTitleInTab = useAtomValue(store.chatTitleInTab);

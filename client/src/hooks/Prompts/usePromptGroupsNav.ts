@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
-import { useAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
+import { promptsCategoryAtom } from '~/components/Prompts/store';
 import { usePromptGroupsInfiniteQuery } from '~/data-provider';
 import store from '~/store';
 
 export default function usePromptGroupsNav(hasAccess = true) {
-  const [pageSize] = useAtom(store.promptsPageSize);
-  const [category] = useAtom(store.promptsCategory);
+  const pageSize = useAtomValue(store.promptsPageSize);
+  const category = useAtomValue(promptsCategoryAtom);
   const [name, setName] = useAtom(store.promptsName);
 
   const groupsQuery = usePromptGroupsInfiniteQuery(

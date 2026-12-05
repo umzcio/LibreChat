@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo } from 'react';
+import { useSetAtom } from 'jotai';
 import { Trans } from 'react-i18next';
 import debounce from 'lodash/debounce';
 import { useAtomValue } from 'jotai';
@@ -25,6 +26,7 @@ import {
   useArchiveConvoMutation,
 } from '~/data-provider';
 import ConversationEndpointIcon from '~/components/Conversations/ConversationEndpointIcon';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { NotificationSeverity } from '~/common';
 import { formatDate, logger } from '~/utils';
 import { useLocalize } from '~/hooks';
@@ -50,6 +52,7 @@ type ArchivedConversationRow = TConversation & Record<string, unknown>;
 
 export default function ArchivedChatsTable() {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const { showToast } = useToastContext();
   const searchState = useAtomValue(store.search);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
@@ -311,11 +314,13 @@ export default function ArchivedChatsTable() {
             </Button>
             <Button
               variant="destructive"
-              onClick={() =>
-                deleteMutation.mutate({
-                  conversationId: deleteConversation?.conversationId ?? '',
-                })
-              }
+              onClick={() => {
+                const conversationId = deleteConversation?.conversationId;
+                if (!conversationId) return;
+                if (run(() => deleteMutation.mutate({ conversationId }), conversationId)) {
+                  setIsDeleteOpen(false);
+                }
+              }}
               disabled={deleteMutation.isLoading}
             >
               {deleteMutation.isLoading ? <Spinner /> : localize('com_ui_delete')}
