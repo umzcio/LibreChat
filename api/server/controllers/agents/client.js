@@ -2801,8 +2801,9 @@ class AgentClient extends BaseClient {
 
     /**
      * Build shared run context - applies to ALL agents in the run.
-     * This includes: project context, file context (latest message), augmented prompt (RAG),
-     * and memory context (Mem0 semantic search) — applied to every agent in the run.
+     * Request attachment file context is already bound inline to the latest
+     * user message above; only side-channel context belongs here.
+     * Memory context (Mem0 semantic search) is applied to every agent in the run.
      */
     const sharedRunContextParts = [];
     const [augmentedPrompt, [memories, configServers], agentScopedContext] = await Promise.all([
@@ -2813,10 +2814,6 @@ class AgentClient extends BaseClient {
 
     const latestMessage = orderedMessages[orderedMessages.length - 1];
 
-    /** File context from the latest message (attachments) */
-    if (latestMessage?.fileContext) {
-      sharedRunContextParts.push(latestMessage.fileContext);
-    }
     this.retainedAnswers = await retainedAnswersPromise;
     promptTokens = getAgentPromptTokenEstimate(
       promptTokens + this.retainedAnswers.tokenCount,
