@@ -43,6 +43,7 @@ import { createToolFavoriteModel } from './favorite';
 import { createAgentChannelModel } from './channel';
 import { createRunBudgetModel } from './runBudget';
 import { createMCPServerModel } from './mcpServer';
+import { createMCPCosmeticOverrideModel } from './mcpCosmeticOverride';
 import { createSkillFileModel } from './skillFile';
 import { createConversationModel } from './convo';
 import { createToolCallModel } from './toolCall';
@@ -99,6 +100,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   AgentCategory: ReturnType<typeof createAgentCategoryModel>;
   MCPName: ReturnType<typeof createMCPNameModel>;
   MCPServer: ReturnType<typeof createMCPServerModel>;
+  MCPCosmeticOverride: ReturnType<typeof createMCPCosmeticOverrideModel>;
   Role: ReturnType<typeof createRoleModel>;
   Action: ReturnType<typeof createActionModel>;
   File: ReturnType<typeof createFileModel>;
@@ -170,6 +172,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     AgentCategory: createAgentCategoryModel(mongoose),
     MCPName: createMCPNameModel(mongoose),
     MCPServer: createMCPServerModel(mongoose),
+    MCPCosmeticOverride: createMCPCosmeticOverrideModel(mongoose),
     Role: createRoleModel(mongoose),
     Action: createActionModel(mongoose),
     File: createFileModel(mongoose),

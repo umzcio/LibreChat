@@ -35,7 +35,7 @@ function ArtifactTabBar({
 
   useEffect(() => {
     if (activeRef.current && scrollRef.current) {
-      activeRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+      activeRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'center' });
     }
   }, [currentId]);
 

@@ -20,7 +20,7 @@ const {
   getNextAppToolsPublicationRevision,
   updateMCPServerTools,
 } = require('./Config/mcp');
-const { createMCPServersRegistry, createMCPManager } = require('~/config');
+const { createMCPServersRegistry, createMCPManager, getMCPServersRegistry } = require('~/config');
 const db = require('~/models');
 
 /**
@@ -141,6 +141,17 @@ async function initializeMCPs() {
       getNextAppToolsPublicationRevision(serverName, configGeneration),
     );
     registerShutdownTask('MCP app connections', () => mcpManager.disconnectAppServers());
+
+    /** Saved display names, descriptions and icons for servers defined in librechat.yaml. */
+    try {
+      const overrides = await db.getAllCosmeticOverrides();
+      if (overrides.length > 0) {
+        await getMCPServersRegistry().applyCosmeticOverrides(overrides);
+        logger.info(`[MCP] Applied ${overrides.length} cosmetic override(s) to server configs.`);
+      }
+    } catch (error) {
+      logger.warn('[MCP] Failed to apply cosmetic overrides, continuing without:', error);
+    }
 
     if (mcpServers && Object.keys(mcpServers).length > 0) {
       const mcpTools = (await mcpManager.getAppToolFunctions()) || {};

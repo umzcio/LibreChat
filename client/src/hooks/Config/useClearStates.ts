@@ -29,6 +29,9 @@ export default function useClearStates() {
   const clearStates = useRecoilCallback(
     ({ reset, snapshot }) =>
       async (skipFirst?: boolean) => {
+        /* Read before anything is cleared: the recoil shim's snapshot is live, so after
+           `clearConversations` the list is empty and no pane below would be reset. */
+        const keys = await snapshot.getPromise(store.conversationKeysAtom);
         await clearSubmissions(skipFirst);
         await clearConversations(skipFirst);
         /* Jotai's default store outlives the authenticated route: left alone, a
@@ -37,7 +40,6 @@ export default function useClearStates() {
         jotaiStore.set(showFilesDialogAtom, false);
         jotaiStore.set(filesDialogTriggerAtom, null);
 
-        const keys = await snapshot.getPromise(store.conversationKeysAtom);
         const keptReasoningKeys = new Set<string>();
         const keptContextKeys = new Set<string>();
         if (skipFirst === true) {

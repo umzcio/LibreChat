@@ -127,6 +127,10 @@ export type {
 } from './channelRun';
 /* MCP Servers */
 import { createMCPServerMethods, type MCPServerMethods } from './mcpServer';
+import {
+  createMCPCosmeticOverrideMethods,
+  type MCPCosmeticOverrideMethods,
+} from './mcpCosmeticOverride';
 import { createCodeEnvironmentMethods, type CodeEnvironmentMethods } from './codeEnvironment';
 /* Plugin Auth */
 import { createPluginAuthMethods, type PluginAuthMethods } from './pluginAuth';
@@ -372,6 +376,7 @@ export type AllMethods = {
   AgentApiKeyMethods &
   AgentChannelMethods &
   MCPServerMethods &
+  MCPCosmeticOverrideMethods &
   CodeEnvironmentMethods &
   UserGroupMethods &
   AclEntryMethods &
@@ -643,6 +648,7 @@ export function createMethods(
     ...createAgentCategoryMethods(mongoose),
     ...createAgentApiKeyMethods(mongoose),
     ...createAgentChannelMethods(mongoose, deps.getChannelStorageConfig),
+    ...createMCPCosmeticOverrideMethods(mongoose),
     ...createMCPServerMethods(mongoose, {
       getSoleOwnedResourceIds: aclEntryMethods.getSoleOwnedResourceIds,
     }),
@@ -733,6 +739,7 @@ export type {
   AgentApiKeyMethods,
   AgentChannelMethods,
   MCPServerMethods,
+  MCPCosmeticOverrideMethods,
   CodeEnvironmentMethods,
   UserGroupMethods,
   AclEntryMethods,

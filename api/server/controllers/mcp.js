@@ -766,7 +766,7 @@ const updateMCPServerCosmeticsController = async (req, res) => {
     if (!validation.success) {
       return res.status(400).json({
         message: 'Invalid cosmetic update',
-        errors: validation.error.errors,
+        errors: validation.error.issues,
       });
     }
 
