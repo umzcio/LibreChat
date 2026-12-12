@@ -3181,6 +3181,10 @@ class AgentClient extends BaseClient {
       return;
     }
 
+    /** Past the opt-out, permission and config gates, so this turn may also be saved
+     *  (`runMemory`), whether or not the search below finds anything. */
+    this._mem0Enabled = true;
+
     const mem0 = require('~/server/services/Mem0Client');
     const userId = this.options.req.user.id + '';
     try {
@@ -3193,7 +3197,6 @@ class AgentClient extends BaseClient {
 
       const formatted = memories.map((m, i) => `${i + 1}. ${m.memory}`).join('\n');
 
-      this._mem0Enabled = true;
       return formatted;
     } catch (error) {
       logger.error('[useMemory] Mem0 search failed, falling back to no memory', error.message);
@@ -4615,7 +4618,7 @@ class AgentClient extends BaseClient {
       }));
 
       const memoryMessages =
-        this.processMemory && this.memoryPayload && !isCompactionTurn
+        this._mem0Enabled && this.memoryPayload && !isCompactionTurn
           ? formatAgentMessages(
               stripUnusableSummaryParts(stripActivityLabelParts(this.memoryPayload)),
               undefined,
@@ -4647,7 +4650,7 @@ class AgentClient extends BaseClient {
         );
         config = withPrivateTextAdmissionConfig(config, initialModelBoundAdmission);
 
-        if (this.processMemory && !isCompactionTurn) {
+        if (this._mem0Enabled && !isCompactionTurn) {
           memoryPromise = runSessionAssistantSideEffect(sessionSpend, appConfig, () =>
             this.runMemory(memoryMessages),
           );
