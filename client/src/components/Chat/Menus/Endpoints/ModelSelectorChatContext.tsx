@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef } from 'react';
-import { useAtomValue } from 'jotai';
+import { useRecoilValue } from 'recoil';
 import type { EModelEndpoint, TConversation } from 'librechat-data-provider';
 import type { ConvoGenerator } from '~/common';
 import { useGetConversation, useNewConvo } from '~/hooks';
@@ -10,7 +10,6 @@ interface ModelSelectorChatContextValue {
   model?: string | null;
   spec?: string | null;
   agent_id?: string | null;
-  assistant_id?: string | null;
   getConversation: () => TConversation | null;
   newConversation: ConvoGenerator;
   /** Set by a host other than the chat. The only endpoints that host can store; model
@@ -29,11 +28,10 @@ export function ModelSelectorChatProvider({ children }: { children: React.ReactN
   const getConversation = useGetConversation(0);
   const { newConversation: nextNewConversation } = useNewConvo();
 
-  const spec = useAtomValue(store.conversationSpecByIndex(0));
-  const model = useAtomValue(store.conversationModelByIndex(0));
-  const agent_id = useAtomValue(store.conversationAgentIdByIndex(0));
-  const endpoint = useAtomValue(store.conversationEndpointByIndex(0));
-  const assistant_id = useAtomValue(store.conversationAssistantIdByIndex(0));
+  const spec = useRecoilValue(store.conversationSpecByIndex(0));
+  const model = useRecoilValue(store.conversationModelByIndex(0));
+  const agent_id = useRecoilValue(store.conversationAgentIdByIndex(0));
+  const endpoint = useRecoilValue(store.conversationEndpointByIndex(0));
 
   const newConversationRef = useRef(nextNewConversation);
   newConversationRef.current = nextNewConversation;
@@ -49,11 +47,10 @@ export function ModelSelectorChatProvider({ children }: { children: React.ReactN
       spec,
       agent_id,
       endpoint,
-      assistant_id,
       getConversation,
       newConversation,
     }),
-    [endpoint, model, spec, agent_id, assistant_id, getConversation, newConversation],
+    [endpoint, model, spec, agent_id, getConversation, newConversation],
   );
 
   return (

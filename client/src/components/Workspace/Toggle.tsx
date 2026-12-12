@@ -1,24 +1,31 @@
 import { useAtom } from 'jotai';
 import { Button, TooltipAnchor } from '@librechat/client';
+import {
+  sidebarLabelsAtom,
+  resolveSidebarLabels,
+  resolveConfiguredSidebarLabels,
+} from '~/store/sidebarLabels';
 import OpenSidebar, { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
-import { sidebarLabelsAtom, resolveSidebarLabels } from '~/store/sidebarLabels';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import ToggleIcon from '~/components/UnifiedSidebar/icons/Toggle';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 export default function WorkspaceToggle() {
   const localize = useLocalize();
   const mobile = useDrawerViewport();
   const tooltipSide = inlineSide(useDirection(), 'end');
-  const { data: config } = useGetStartupConfig();
+  const { data: config, isSuccess } = useGetStartupConfig();
   const [preference, setPreference] = useAtom(sidebarLabelsAtom);
   if (mobile) {
     return <OpenSidebar testId="workspace-navigation-toggle" />;
   }
-  if (typeof config?.interface?.sidebarLabels === 'boolean') {
+  const configuredLabels = resolveConfiguredSidebarLabels(
+    config?.interface?.sidebarLabels,
+    isSuccess || config != null,
+  );
+  if (typeof configuredLabels === 'boolean') {
     return null;
   }
   const labels = resolveSidebarLabels(preference);
@@ -32,16 +39,13 @@ export default function WorkspaceToggle() {
           id={labels ? CLOSE_SIDEBAR_ID : undefined}
           data-testid={labels ? 'close-sidebar-button' : 'open-sidebar-button'}
           variant="nav"
-          size={labels ? 'nav-row' : 'icon'}
+          size="icon"
           aria-label={label}
           aria-expanded={labels}
-          className={cn('group/toggle', labels ? 'w-full shrink-0' : 'h-9 w-9 shrink-0')}
+          className="group/toggle h-9 w-9 shrink-0"
           onClick={() => setPreference(labels ? 'icons' : 'labels')}
         >
-          <ToggleIcon open={labels} />
-          <span data-sidebar-navigation-label="" aria-hidden={!labels}>
-            {label}
-          </span>
+          <ToggleIcon open={labels} rail={!labels} />
         </Button>
       }
     />

@@ -50,22 +50,6 @@ export default function useAppStartup({
     localStorage.setItem(LocalStorageKeys.APP_TITLE, appTitle);
   }, [startupConfig]);
 
-  /** Set custom favicon from branding config */
-  useEffect(() => {
-    const favicon = startupConfig?.branding?.favicon;
-    if (!favicon) {
-      return;
-    }
-    const link32 = document.querySelector<HTMLLinkElement>('link[sizes="32x32"]');
-    const link16 = document.querySelector<HTMLLinkElement>('link[sizes="16x16"]');
-    if (link32) {
-      link32.href = favicon;
-    }
-    if (link16) {
-      link16.href = favicon;
-    }
-  }, [startupConfig?.branding?.favicon]);
-
   /** Set the default spec's preset as default, unless the user pinned a saved preset */
   useEffect(() => {
     if (defaultPreset && (defaultPreset.presetId || defaultPreset.spec != null)) {

@@ -125,11 +125,12 @@ export function createPluginAuthMethods(mongoose: typeof import('mongoose')): {
         throw new Error('authField is required when all is false');
       }
 
-      const singleFilter: Record<string, string> = { userId, authField };
+      /** A pluginKey limits the delete to that plugin: MCP servers can share a variable name. */
+      const filter: DeletePluginAuthParams = { userId, authField };
       if (pluginKey) {
-        singleFilter.pluginKey = pluginKey;
+        filter.pluginKey = pluginKey;
       }
-      return await PluginAuth.deleteOne(singleFilter);
+      return await PluginAuth.deleteOne(filter);
     } catch (error) {
       throw new Error(
         `Failed to delete plugin auth: ${error instanceof Error ? error.message : 'Unknown error'}`,

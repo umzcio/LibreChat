@@ -7,7 +7,6 @@ import {
   memoryPermissionsSchema,
   mcpServersPermissionsSchema,
   marketplacePermissionsSchema,
-  peoplePickerPermissionsSchema,
   remoteAgentsPermissionsSchema,
 } from 'librechat-data-provider';
 import type {
@@ -16,7 +15,6 @@ import type {
   UseQueryOptions,
 } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
-import { logger } from '~/utils';
 
 export const useGetRole = (
   roleName: string,
@@ -43,6 +41,17 @@ export const useListRoles = (
   });
 };
 
+/** Writes the role the server returned, since a sharing update also moves the people picker lookups
+ *  that the share dialog reads from the same role. */
+const syncRole = (
+  queryClient: ReturnType<typeof useQueryClient>,
+  roleName: string,
+  role: t.UpdatePermResponse,
+) => {
+  queryClient.setQueryData([QueryKeys.roles, roleName], role);
+  queryClient.invalidateQueries([QueryKeys.roles, roleName]);
+};
+
 export const useUpdatePromptPermissionsMutation = (
   options?: t.UpdatePromptPermOptions,
 ): UseMutationResult<
@@ -60,7 +69,7 @@ export const useUpdatePromptPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess) {
           onSuccess(data, variables, context);
         }
@@ -68,7 +77,7 @@ export const useUpdatePromptPermissionsMutation = (
       onError: (...args) => {
         const error = args[0];
         if (error != null) {
-          logger.error('Roles', 'Failed to update prompt permissions:', error);
+          console.error('Failed to update prompt permissions:', error);
         }
         if (onError) {
           onError(...args);
@@ -96,7 +105,7 @@ export const useUpdateAgentPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess != null) {
           onSuccess(data, variables, context);
         }
@@ -104,7 +113,7 @@ export const useUpdateAgentPermissionsMutation = (
       onError: (...args) => {
         const error = args[0];
         if (error != null) {
-          logger.error('Roles', 'Failed to update prompt permissions:', error);
+          console.error('Failed to update prompt permissions:', error);
         }
         if (onError != null) {
           onError(...args);
@@ -132,7 +141,7 @@ export const useUpdateSkillPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess) {
           onSuccess(data, variables, context);
         }
@@ -176,43 +185,7 @@ export const useUpdateMemoryPermissionsMutation = (
       onError: (...args) => {
         const error = args[0];
         if (error != null) {
-          logger.error('Roles', 'Failed to update memory permissions:', error);
-        }
-        if (onError) {
-          onError(...args);
-        }
-      },
-      onMutate,
-    },
-  );
-};
-
-export const useUpdatePeoplePickerPermissionsMutation = (
-  options?: t.UpdatePeoplePickerPermOptions,
-): UseMutationResult<
-  t.UpdatePermResponse,
-  t.TError | undefined,
-  t.UpdatePeoplePickerPermVars,
-  unknown
-> => {
-  const queryClient = useQueryClient();
-  const { onMutate, onSuccess, onError } = options ?? {};
-  return useMutation(
-    (variables) => {
-      peoplePickerPermissionsSchema.partial().parse(variables.updates);
-      return dataService.updatePeoplePickerPermissions(variables);
-    },
-    {
-      onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
-        if (onSuccess) {
-          onSuccess(data, variables, context);
-        }
-      },
-      onError: (...args) => {
-        const error = args[0];
-        if (error != null) {
-          logger.error('Roles', 'Failed to update people picker permissions:', error);
+          console.error('Failed to update memory permissions:', error);
         }
         if (onError) {
           onError(...args);
@@ -240,7 +213,7 @@ export const useUpdateMCPServersPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess) {
           onSuccess(data, variables, context);
         }
@@ -248,7 +221,7 @@ export const useUpdateMCPServersPermissionsMutation = (
       onError: (...args) => {
         const error = args[0];
         if (error != null) {
-          logger.error('Roles', 'Failed to update MCP servers permissions:', error);
+          console.error('Failed to update MCP servers permissions:', error);
         }
         if (onError) {
           onError(...args);
@@ -284,7 +257,7 @@ export const useUpdateMarketplacePermissionsMutation = (
       onError: (...args) => {
         const error = args[0];
         if (error != null) {
-          logger.error('Roles', 'Failed to update marketplace permissions:', error);
+          console.error('Failed to update marketplace permissions:', error);
         }
         if (onError) {
           onError(...args);
@@ -312,7 +285,7 @@ export const useUpdateRemoteAgentsPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess) {
           onSuccess(data, variables, context);
         }
@@ -320,7 +293,7 @@ export const useUpdateRemoteAgentsPermissionsMutation = (
       onError: (...args) => {
         const error = args[0];
         if (error != null) {
-          logger.error('Roles', 'Failed to update remote agents permissions:', error);
+          console.error('Failed to update remote agents permissions:', error);
         }
         if (onError) {
           onError(...args);

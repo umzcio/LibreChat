@@ -1,7 +1,7 @@
 import { Schema } from 'mongoose';
 import type { MCPCosmeticOverrideDocument } from '~/types';
 
-const mcpCosmeticOverrideSchema = new Schema<MCPCosmeticOverrideDocument>(
+const mcpCosmeticOverrideSchema: Schema<MCPCosmeticOverrideDocument> = new Schema<MCPCosmeticOverrideDocument>(
   {
     serverName: {
       type: String,

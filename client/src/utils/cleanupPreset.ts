@@ -1,6 +1,5 @@
-import { parseConvo } from 'librechat-data-provider';
-import type { TPreset } from 'librechat-data-provider';
-import logger from './logger';
+import { isRetiredEndpoint, parseConvo } from 'librechat-data-provider';
+import type { EModelEndpoint, TPreset } from 'librechat-data-provider';
 
 type UIPreset = Partial<TPreset> & { presetOverride?: Partial<TPreset> };
 type TCleanupPreset = {
@@ -10,8 +9,13 @@ type TCleanupPreset = {
 
 const cleanupPreset = ({ preset: _preset, defaultParamsEndpoint }: TCleanupPreset): TPreset => {
   const { endpoint, endpointType } = _preset ?? ({} as UIPreset);
-  if (endpoint == null || endpoint === '') {
-    logger.error('Preset', `Unknown endpoint ${endpoint}`, _preset);
+  if (
+    endpoint == null ||
+    endpoint === '' ||
+    isRetiredEndpoint(endpoint) ||
+    isRetiredEndpoint(endpointType)
+  ) {
+    console.error(`Unknown endpoint ${endpoint}`, _preset);
     return {
       endpoint: null,
       presetId: _preset?.presetId ?? null,
@@ -38,9 +42,9 @@ const cleanupPreset = ({ preset: _preset, defaultParamsEndpoint }: TCleanupPrese
   }
 
   const parsedPreset = parseConvo({
-    // @ts-expect-error - endpoint can be a custom defined name outside EModelEndpoint enum
+    /* @ts-ignore: endpoint can be a custom defined name */
     endpoint,
-    endpointType,
+    endpointType: endpointType as EModelEndpoint | null | undefined,
     conversation: preset,
     defaultParamsEndpoint,
   });

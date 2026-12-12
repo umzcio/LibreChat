@@ -880,7 +880,7 @@ export function useMCPServerManager({
   );
 
   const handleConfigSave = useCallback(
-    (targetName: string, authData: Record<string, string>) => {
+    (targetName: string, authData: Record<string, string | null>) => {
       if (selectedToolForConfig && selectedToolForConfig.name === targetName) {
         forgetConnectResult(targetName);
         const payload: TUpdateUserPlugins = {
@@ -925,7 +925,7 @@ export function useMCPServerManager({
   );
 
   const handleSave = useCallback(
-    (authData: Record<string, string>) => {
+    (authData: Record<string, string | null>) => {
       if (selectedToolForConfig) {
         handleConfigSave(selectedToolForConfig.name, authData);
       }

@@ -209,8 +209,6 @@ export const AppService = async (params?: {
   const messageFilter = config.messageFilter;
   const langfuse = loadLangfuseConfig(config);
 
-  const branding = config.branding;
-
   const defaultConfig = {
     ocr,
     paths,
@@ -218,7 +216,6 @@ export const AppService = async (params?: {
     memory,
     speech,
     actions,
-    branding,
     balance,
     skillSync,
     skillDeletion,
