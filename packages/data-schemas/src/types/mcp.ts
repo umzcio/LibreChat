@@ -10,6 +10,8 @@ export interface MCPServerDocument
     Document<Types.ObjectId> {
   normalizedServerName: string;
   author: Types.ObjectId; // ObjectId reference in DB (vs string in API)
+  /** The marketplace listing a materialized server belongs to; such a server has no owner. */
+  listingId?: Types.ObjectId;
   tenantId?: string;
 }
 

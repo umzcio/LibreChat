@@ -10,6 +10,11 @@ import MCPServerCard from './MCPServerCard';
 const mockInitializeServer = jest.fn();
 const mockGetOAuthUrl = jest.fn();
 
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
+
 jest.mock('~/hooks', () => ({
   /* The fork's card also reads `user.role` to decide `cosmeticOnly` (admins may
    * edit cosmetics on yaml/config servers). A null user keeps that false, so

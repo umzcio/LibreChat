@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { MCPServerDefinition } from '~/hooks';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { AuthContext } from '~/hooks/AuthContext';
 import MCPServerPage from '../Page';
 
 const mockCreate = jest.fn();
@@ -16,11 +17,16 @@ jest.mock('@librechat/client', () => ({
   useToastContext: () => ({ showToast: jest.fn() }),
 }));
 
+jest.mock('~/components/Marketplace/Publish', () => ({
+  usePublishEntry: () => ({ item: null, dialog: null }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useHasAccess: () => true,
-  useAuthContext: () => ({ user: { role: mockRole } }),
+  useShareScopes: () => ({ types: [], everyone: false, canShare: false }),
+  useResourcePermissions: () => ({ hasPermission: () => false }),
   useLocalizedConfig: () => (_value: unknown, fallback: string) => fallback,
   useCopyToClipboard: () => () => true,
 }));
@@ -53,15 +59,17 @@ const server = {
 const renderPage = (props: Partial<Parameters<typeof MCPServerPage>[0]> = {}) => {
   const onLeave = jest.fn();
   render(
-    <MemoryRouter>
-      <MCPServerPage
-        serverName={null}
-        servers={[server]}
-        isLoading={false}
-        onLeave={onLeave}
-        {...props}
-      />
-    </MemoryRouter>,
+    <AuthContext.Provider value={{ user: { role: mockRole } } as never}>
+      <MemoryRouter>
+        <MCPServerPage
+          serverName={null}
+          servers={[server]}
+          isLoading={false}
+          onLeave={onLeave}
+          {...props}
+        />
+      </MemoryRouter>
+    </AuthContext.Provider>,
   );
   return onLeave;
 };

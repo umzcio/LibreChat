@@ -30,7 +30,7 @@ export function createMCPCosmeticOverrideMethods(
     const result = await Model.findOneAndUpdate(
       { serverName },
       { $set: { ...data, updatedBy } },
-      { new: true, upsert: true, runValidators: true },
+      { returnDocument: 'after', upsert: true, runValidators: true },
     ).lean();
     return result as MCPCosmeticOverrideDocument;
   }

@@ -10,9 +10,9 @@ import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePo
 import FileRow, { FileRowWrapper } from '~/components/Chat/Input/Files/FileRow';
 import { useFileHandlingNoChatContext } from '~/hooks/Files/useFileHandling';
 import { useAgentFileConfig, useLocalize, useLazyEffect } from '~/hooks';
+import useSharePointEnabled from '~/hooks/Files/useSharePointEnabled';
 import DropzoneContent, { dropzoneClassName } from './UploadDropzone';
 import { SharePointPickerDialog } from '~/components/SharePoint';
-import { useGetStartupConfig } from '~/data-provider';
 import SectionHeader from './SectionHeader';
 import { isEphemeralAgent } from '~/common';
 
@@ -33,8 +33,6 @@ function FileSearch({
   const [isPopoverActive, setIsPopoverActive] = useState(false);
   const [isSharePointDialogOpen, setIsSharePointDialogOpen] = useState(false);
 
-  // Get startup configuration for SharePoint feature flag
-  const { data: startupConfig } = useGetStartupConfig();
   const { endpointFileConfig, providerValue, endpointType } = useAgentFileConfig();
   const endpointOverride = providerValue || EModelEndpoint.agents;
 
@@ -48,16 +46,15 @@ function FileSearch({
     fileHandlingState,
   );
 
-  const { handleSharePointFiles, isProcessing, downloadProgress } =
-    useSharePointFileHandlingNoChatContext(
-      {
-        additionalMetadata: { agent_id, tool_resource: EToolResources.file_search },
-        endpointOverride,
-        endpointTypeOverride: endpointType,
-        fileSetter: setFiles,
-      },
-      fileHandlingState,
-    );
+  const { handleSharePointFiles } = useSharePointFileHandlingNoChatContext(
+    {
+      additionalMetadata: { agent_id, tool_resource: EToolResources.file_search },
+      endpointOverride,
+      endpointTypeOverride: endpointType,
+      fileSetter: setFiles,
+    },
+    fileHandlingState,
+  );
 
   useLazyEffect(
     () => {
@@ -70,7 +67,7 @@ function FileSearch({
   );
 
   const isUploadDisabled = endpointFileConfig?.disabled ?? false;
-  const sharePointEnabled = startupConfig?.sharePointFilePickerEnabled;
+  const sharePointEnabled = useSharePointEnabled();
   const disabledUploadButton = isEphemeralAgent(agent_id);
 
   const enableFileSearch = () =>
@@ -83,16 +80,11 @@ function FileSearch({
     handleFileChange(event);
   };
 
-  const handleSharePointFilesSelected = async (sharePointFiles: SharePointFile[]) => {
-    try {
-      await handleSharePointFiles(sharePointFiles);
-      if (sharePointFiles.length > 0) {
-        enableFileSearch();
-      }
-      setIsSharePointDialogOpen(false);
-    } catch (error) {
-      console.error('SharePoint file processing error:', error);
+  const handleSharePointFilesSelected = (sharePointFiles: SharePointFile[]) => {
+    if (sharePointFiles.length > 0) {
+      enableFileSearch();
     }
+    void handleSharePointFiles(sharePointFiles);
   };
   if (isUploadDisabled) {
     return null;
@@ -190,8 +182,6 @@ function FileSearch({
         onOpenChange={setIsSharePointDialogOpen}
         onFilesSelected={handleSharePointFilesSelected}
         disabled={disabledUploadButton}
-        isDownloading={isProcessing}
-        downloadProgress={downloadProgress}
         maxSelectionCount={endpointFileConfig?.fileLimit}
       />
     </div>
