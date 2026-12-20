@@ -23,7 +23,6 @@ const {
   getProviderConfig,
   resolveTitleConfig,
   formatMemoryContext,
-  memoryInstructions,
   createCachedTokenCounter,
   applyContextToAgent,
   prefetchMCPConfig,
@@ -2671,7 +2670,7 @@ class AgentClient extends BaseClient {
      * Build shared run context - applies to ALL agents in the run.
      * Request attachment file context is already bound inline to the latest
      * user message above; only side-channel context belongs here.
-     * Memory context (Mem0 semantic search) is applied to every agent in the run.
+     * Memory context is handled separately and applied per-agent based on config.
      */
     const sharedRunContextParts = [];
     const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
@@ -2679,8 +2678,6 @@ class AgentClient extends BaseClient {
       earlySharedContextPromise,
       agentScopedContextPromise,
     ]);
-
-    const latestMessage = orderedMessages[orderedMessages.length - 1];
 
     this.retainedAnswers = await retainedAnswersPromise;
     promptTokens = getAgentPromptTokenEstimate(
@@ -2695,20 +2692,56 @@ class AgentClient extends BaseClient {
       sharedRunContextParts.push(this.augmentedPrompt);
     }
 
-    /** Memory context (user preferences/memories) via Mem0 semantic search.
-     *  Mem0 has no keyed/unkeyed or per-agent-partition split (those are
-     *  upstream native-memory concepts) — every qualifying agent gets the
-     *  same Mem0 context. Shim the partition helpers the shared per-agent
-     *  loop below expects so it works unchanged; the Mem0 query runs once. */
-    const userQuery = latestMessage?.text || latestMessage?.content?.[0]?.text?.value || '';
-    const memoryResults = await this.useMemory(userQuery);
-    const buildMemoryContext = (text) =>
-      text ? `${memoryInstructions}\n\n# Relevant memories about the user:\n${text}` : undefined;
-    const getAgentPartitionMemories = async () =>
-      memoryResults ? { withKeys: memoryResults, withoutKeys: memoryResults } : undefined;
-    /** Mem0 shim: no separate canonical/PII inspection path — memories flow
-     *  through buildMemoryContext, so the model-bound PII loop is a no-op. */
-    const getCanonicalAgentMemories = async () => undefined;
+    /** Memory context (user preferences/memories). Keyed context (with memory
+     *  keys + token metadata) is reserved for agents that can call
+     *  `delete_memory`; everyone else gets the unkeyed values only. */
+    /** Partition the loaded memories belong to (the primary agent's). */
+    const loadedMemoryAgentId = getMemoryAgentId(this.options.agent);
+    /** Resolves formatted memories for an agent's own partition. A defined
+     *  `memories` means the run-level gates (permission, opt-out, config)
+     *  passed; agents on other partitions fetch through the request-scoped
+     *  cache so repeated partitions share one query. */
+    const getAgentPartitionMemories = async (agent) => {
+      if (!memories) {
+        return undefined;
+      }
+      const agentPartition = getMemoryAgentId(agent);
+      if (agentPartition === loadedMemoryAgentId) {
+        return memories;
+      }
+      try {
+        return await getRequestMemories({
+          req,
+          userId: req.user.id + '',
+          agentId: agentPartition,
+          getFormattedMemories: db.getFormattedMemories,
+        });
+      } catch (error) {
+        logger.error('[AgentClient] Error loading partition memories', getSafeErrorMetadata(error));
+        return undefined;
+      }
+    };
+    const canonicalMemoryCache = new Map();
+    const getCanonicalAgentMemories = async (agent) => {
+      if (!hasActivePiiPatterns(req.config?.filters?.memories?.pii)) {
+        return undefined;
+      }
+      if (typeof db.getUserMemories !== 'function') {
+        throw new Error('Canonical memory inspection is unavailable');
+      }
+      const agentId = getMemoryAgentId(agent);
+      const cacheKey = agentId ?? '__shared__';
+      if (!canonicalMemoryCache.has(cacheKey)) {
+        canonicalMemoryCache.set(
+          cacheKey,
+          db.getUserMemories({
+            userId: req.user.id + '',
+            agentId,
+          }),
+        );
+      }
+      return canonicalMemoryCache.get(cacheKey);
+    };
 
     const sharedRunContext = sharedRunContextParts.join('\n\n');
     const memoryAgentEnabled = isMemoryAgentEnabled(this.options.req.config?.memory);
@@ -3004,11 +3037,9 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * Retrieves relevant memories for the current conversation using Mem0 semantic search.
-   * @param {string} [userQuery] - The user's current message for semantic search
-   * @returns {Promise<string | undefined>}
+   * @returns {Promise<{ withKeys?: string; withoutKeys?: string } | undefined>}
    */
-  async useMemory(userQuery) {
+  async useMemory() {
     const user = this.options.req.user;
     if (!allowsAssistantSideEffects(this.options.req.config, user.personalization?.memories)) {
       return;
@@ -3026,34 +3057,196 @@ class AgentClient extends BaseClient {
       );
       return;
     }
-
     const appConfig = this.options.req.config;
     const memoryConfig = appConfig.memory;
     if (!memoryConfig || memoryConfig.disabled === true) {
       return;
     }
 
-    /** Past the opt-out, permission and config gates, so this turn may also be saved
-     *  (`runMemory`), whether or not the search below finds anything. */
-    this._mem0Enabled = true;
-
-    const mem0 = require('~/server/services/Mem0Client');
     const userId = this.options.req.user.id + '';
-    try {
-      const query = userQuery || 'general context';
-      const memories = await mem0.searchMemories(query, userId, { limit: 15 });
+    /** Memory partition of the primary agent; undefined = shared personal pool */
+    const memoryAgentId = getMemoryAgentId(this.options.agent);
+    this.processMemory = undefined;
 
-      if (!memories || memories.length === 0) {
+    if (!isMemoryAgentEnabled(memoryConfig)) {
+      try {
+        const { withKeys, withoutKeys } = await getRequestMemories({
+          req: this.options.req,
+          userId,
+          agentId: memoryAgentId,
+          getFormattedMemories: db.getFormattedMemories,
+        });
+        return { withKeys, withoutKeys };
+      } catch (error) {
+        logger.error(
+          '[api/server/controllers/agents/client.js #useMemory] Error loading memories',
+          getSafeErrorMetadata(error),
+        );
         return;
       }
+    }
 
-      const formatted = memories.map((m, i) => `${i + 1}. ${m.memory}`).join('\n');
-
-      return formatted;
+    /** @type {Agent} */
+    let prelimAgent;
+    const allowedProviders = new Set(
+      appConfig?.endpoints?.[EModelEndpoint.agents]?.allowedProviders,
+    );
+    try {
+      if (memoryConfig.agent?.id != null && memoryConfig.agent.id !== this.options.agent.id) {
+        prelimAgent = await loadAgent({
+          req: this.options.req,
+          agent_id: memoryConfig.agent.id,
+          endpoint: EModelEndpoint.agents,
+        });
+      } else if (memoryConfig.agent?.id != null) {
+        prelimAgent = this.options.agent;
+      } else if (
+        memoryConfig.agent?.id == null &&
+        memoryConfig.agent?.model != null &&
+        memoryConfig.agent?.provider != null
+      ) {
+        prelimAgent = { id: Constants.EPHEMERAL_AGENT_ID, ...memoryConfig.agent };
+      }
     } catch (error) {
-      logger.error('[useMemory] Mem0 search failed, falling back to no memory', error.message);
+      logger.error(
+        '[api/server/controllers/agents/client.js #useMemory] Error loading agent for memory',
+        getSafeErrorMetadata(error),
+      );
+    }
+
+    if (!prelimAgent) {
       return;
     }
+
+    /** Forward the same `execute_code` capability gate the chat flow uses —
+     *  memory agents are unlikely to list `execute_code`, but if one does,
+     *  Phase 8 relies on this flag to expand the string into
+     *  `bash_tool` + `read_file` (pre-Phase 8 the legacy `execute_code`
+     *  tool registered unconditionally; without this passthrough the
+     *  memory path would silently lose code-execution tooling). */
+    const memoryCapabilities = new Set(appConfig?.endpoints?.[EModelEndpoint.agents]?.capabilities);
+    const memoryCodeEnabled = memoryCapabilities.has(AgentCapabilities.execute_code);
+    /** Same pairing as the chat initializers: the capability is the deployment
+     *  switch, the grant is the role's. Skipped when the capability is off, so a
+     *  deployment without code execution adds no role read to the shared memory
+     *  context. Request-memoized otherwise, so it joins the lookup the tool
+     *  loader already made. */
+    const memoryToolGrants = memoryCodeEnabled
+      ? await resolveToolRoleGrants({
+          req: this.options.req,
+          getRoleByName: db.getRoleByName,
+          context: 'memoryAgent',
+        })
+      : null;
+    const agent = await initializeAgent(
+      {
+        req: this.options.req,
+        res: this.options.res,
+        agent: prelimAgent,
+        allowedProviders,
+        endpointOption: {
+          endpoint: !isEphemeralAgentId(prelimAgent.id)
+            ? EModelEndpoint.agents
+            : memoryConfig.agent?.provider,
+        },
+        codeEnvAvailable: memoryCodeEnabled && memoryToolGrants?.runCode === true,
+        statefulSessionsAvailable: memoryCapabilities.has(AgentCapabilities.stateful_code_sessions),
+        useChatProjectContext: false,
+        /** A saved memory agent may itself link its instructions to a native
+         *  prompt group; without a resolver `initializeAgent` falls back to
+         *  empty instructions for it. This path never counts a generation —
+         *  it primes memory extraction, not a model-facing turn the user
+         *  asked for. */
+        resolveLinkedInstructions: getLinkedInstructionsResolver(),
+        recordLinkedPromptUsage: false,
+      },
+      {
+        getProjectFiles: db.getProjectFiles,
+        getFiles: db.getFiles,
+        adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
+        hasEntityEmbeddings,
+        getUserKey: db.getUserKey,
+        getConvoFiles: db.getConvoFiles,
+        getConvoExcludedFiles: db.getConvoExcludedFiles,
+        getAccessibleMcpServerNames,
+        recordFilesUsage: db.recordFilesUsage,
+        getUserKeyValues: db.getUserKeyValues,
+        getToolFilesByIds: db.getToolFilesByIds,
+        getCodeGeneratedFiles: db.getCodeGeneratedFiles,
+        filterFilesByAgentAccess,
+        uploadRegistry: require('~/server/services/Files/Code/uploads').uploadRegistry,
+        getRoleByName: db.getRoleByName,
+      },
+    );
+
+    if (!agent) {
+      logger.warn(
+        '[api/server/controllers/agents/client.js #useMemory] No agent found for memory',
+        memoryConfig,
+      );
+      return;
+    }
+
+    const llmConfig = Object.assign(
+      {
+        provider: agent.provider,
+        model: agent.model,
+      },
+      agent.model_parameters,
+    );
+
+    /** @type {import('@librechat/api').MemoryConfig} */
+    const config = {
+      validKeys: memoryConfig.validKeys,
+      instructions: agent.instructions,
+      llmConfig,
+      tokenLimit: memoryConfig.tokenLimit,
+    };
+
+    const messageId = this.responseMessageId + '';
+    const conversationId = this.conversationId + '';
+    const streamId = readChatTurnState(this.options.req).streamId || null;
+    const [withoutKeys, processMemory] = await createMemoryProcessor({
+      userId,
+      agentId: memoryAgentId,
+      config,
+      appConfig: this.options.req.config,
+      isTemporary: isTemporaryTurn(this.options.req),
+      traceContext: buildTraceContext(this.options),
+      filters: this.options.req.config?.filters,
+      messageId,
+      streamId,
+      jobCreatedAt: this.jobCreatedAt,
+      conversationId,
+      memoryMethods: {
+        setMemory: db.setMemory,
+        deleteMemory: db.deleteMemory,
+        getUserMemories: db.getUserMemories,
+        getFormattedMemories: db.getFormattedMemories,
+      },
+      req: this.options.req,
+      res: this.options.res,
+      user: createSafeUser(this.options.req.user),
+      primaryAgent: createSafeAgent(this.options.agent),
+      tenantId: resolveRequestTenantId(this.options.req),
+    });
+
+    this.processMemory = processMemory;
+    let withKeys = withoutKeys;
+    try {
+      ({ withKeys } = await getRequestMemories({
+        req: this.options.req,
+        userId,
+        agentId: memoryAgentId,
+        getFormattedMemories: db.getFormattedMemories,
+      }));
+    } catch (error) {
+      logger.error(
+        '[api/server/controllers/agents/client.js #useMemory] Error loading keyed memories',
+        getSafeErrorMetadata(error),
+      );
+    }
+    return { withKeys, withoutKeys };
   }
 
   /** Reuses the exact memory authorization/load promise for planning and prompt construction. */
@@ -3069,15 +3262,40 @@ class AgentClient extends BaseClient {
    * @param {Array<import('@librechat/api').InitializedAgent>} agents
    * @returns {Promise<Array<{scope: string, withKeys?: string, withoutKeys?: string}>>}
    */
-  async getEventActorMemorySnapshots(_agents) {
+  async getEventActorMemorySnapshots(agents) {
     const primary = await this.getSharedMemoryContext();
     if (!primary) {
       return [];
     }
-    /** Mem0 shim: Mem0 has no per-agent partitions (that is an upstream native-memory
-     *  concept), so every agent shares one scope and the event-actor snapshot is a
-     *  single shared entry rather than a per-agent map. */
-    return [{ scope: 'shared', withKeys: primary, withoutKeys: primary }];
+    const userId = this.options.req.user.id + '';
+    const primaryScope = getMemoryAgentId(this.options.agent);
+    const scopes = new Map([[primaryScope ?? '', primary]]);
+    await Promise.all(
+      agents.map(async (agent) => {
+        if (agent !== this.options.agent && !agentHasInlineMemoryTools(agent)) {
+          return;
+        }
+        const agentId = getMemoryAgentId(agent);
+        const scope = agentId ?? '';
+        if (scopes.has(scope)) {
+          return;
+        }
+        const snapshot = await getRequestMemories({
+          req: this.options.req,
+          userId,
+          agentId,
+          getFormattedMemories: db.getFormattedMemories,
+        });
+        scopes.set(scope, snapshot);
+      }),
+    );
+    return [...scopes]
+      .map(([scope, snapshot]) => ({
+        scope: scope || 'shared',
+        ...(snapshot.withKeys ? { withKeys: snapshot.withKeys } : {}),
+        ...(snapshot.withoutKeys ? { withoutKeys: snapshot.withoutKeys } : {}),
+      }))
+      .sort((left, right) => left.scope.localeCompare(right.scope));
   }
 
   /**
@@ -3114,26 +3332,17 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * Sends conversation messages to Mem0 for automatic memory extraction.
-   * Runs after agent completion — extracts facts, preferences, and relationships.
    * @param {BaseMessage[]} messages
-   * @returns {Promise<void>}
+   * @returns {Promise<void | (TAttachment | null)[]>}
    */
   async runMemory(messages) {
     try {
       await requirePrivateTextAdmission(this.options.req, this.abortController?.signal);
+      if (this.processMemory == null) {
+        return;
+      }
       const appConfig = this.options.req.config;
       const memoryConfig = appConfig.memory;
-      if (!memoryConfig || memoryConfig.disabled === true) {
-        return;
-      }
-      /** A temporary turn reads memories but never saves any. */
-      if (isTemporaryTurn(this.options.req)) {
-        return;
-      }
-
-      const mem0 = require('~/server/services/Mem0Client');
-      const userId = this.options.req.user.id + '';
       const messageWindowSize = memoryConfig?.messageWindowSize ?? 5;
 
       /**
@@ -3146,34 +3355,53 @@ class AgentClient extends BaseClient {
       const chatMessages = messages.filter((m) => !isSkillPrimeMessage(m));
       const messagesToProcess = selectMemoryWindow(chatMessages, messageWindowSize);
       const filteredMessages = messagesToProcess.map((msg) => this.filterImageUrls(msg));
-      const toMem0Role = (msg) => {
-        const type = msg._getType?.();
-        if (type === 'human') {
-          return 'user';
-        }
-        if (type === 'ai') {
-          return 'assistant';
-        }
-        return msg.role || 'user';
-      };
-      const mem0Messages = filteredMessages.map((msg) => ({
-        role: toMem0Role(msg),
-        content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
-      }));
-
-      const metadata = {};
-      const projectId =
-        this.options.req?.chatProjectContext?.projectId ?? this.options.req?.body?.chatProjectId;
-      if (projectId) {
-        metadata.project_id = projectId;
+      const bufferString = getBufferString(filteredMessages);
+      const configuredMaxInputTokens = Number.isFinite(memoryConfig?.maxInputTokens)
+        ? Math.floor(memoryConfig.maxInputTokens)
+        : undefined;
+      const maxInputTokens =
+        configuredMaxInputTokens != null && configuredMaxInputTokens > 0
+          ? configuredMaxInputTokens
+          : DEFAULT_MEMORY_MAX_INPUT_TOKENS;
+      const maxInputChars = maxInputTokens * MEMORY_INPUT_CHARS_PER_TOKEN;
+      const isCharTruncated = bufferString.length > maxInputChars;
+      const memoryInput = `# Current Chat:\n\n${
+        isCharTruncated
+          ? `[Earlier chat content omitted due to memory input limit]\n\n${bufferString.slice(
+              -maxInputChars,
+            )}`
+          : bufferString
+      }`;
+      const {
+        text: limitedMemoryInput,
+        tokenCount,
+        wasTruncated,
+      } = await processTextWithTokenLimit({
+        text: memoryInput,
+        tokenLimit: maxInputTokens,
+        tokenCountFn: (text) => countTokens(text),
+        preserve: 'end',
+      });
+      if (isCharTruncated || wasTruncated) {
+        logger.warn('[MemoryAgent] Memory input truncated before processing', {
+          tokenCount,
+          messageId: this.responseMessageId,
+          conversationId: this.conversationId,
+          maxInputTokens,
+          wasTruncated,
+          maxInputChars,
+          originalLength: bufferString.length,
+        });
       }
-      if (this.conversationId) {
-        metadata.conversation_id = this.conversationId;
-      }
-
-      await mem0.addMemories(mem0Messages, userId, { metadata });
+      const bufferMessage = new HumanMessage(limitedMemoryInput);
+      return await this.processMemory(
+        [bufferMessage],
+        filteredMessages,
+        getPrivateTextInspectionTokens(this.modelBoundStoredMessages ?? []),
+        this.abortController?.signal,
+      );
     } catch (error) {
-      logger.error('[AgentClient] Mem0 memory extraction failed', error.message);
+      logger.error('Memory Agent failed to process memory', getSafeErrorMetadata(error));
     }
   }
 
@@ -3912,10 +4140,6 @@ class AgentClient extends BaseClient {
         abortController = new AbortController();
       }
 
-      if (typeof abortController.signal?.setMaxListeners === 'function') {
-        abortController.signal.setMaxListeners(100);
-      }
-
       /** Scheduled approvals are unattended by definition. Their pending action,
        * replay context, and resolution fence must be shared across workers; their
        * LangGraph continuation must also use a durable shared checkpointer. Redis
@@ -4311,7 +4535,7 @@ class AgentClient extends BaseClient {
       }));
 
       const memoryMessages =
-        this._mem0Enabled && this.memoryPayload && !isCompactionTurn
+        this.processMemory && this.memoryPayload && !isCompactionTurn
           ? formatAgentMessages(
               stripUnusableSummaryParts(stripActivityLabelParts(this.memoryPayload)),
               undefined,
@@ -4343,7 +4567,7 @@ class AgentClient extends BaseClient {
         );
         config = withPrivateTextAdmissionConfig(config, initialModelBoundAdmission);
 
-        if (this._mem0Enabled && !isCompactionTurn) {
+        if (this.processMemory && !isCompactionTurn) {
           memoryPromise = runSessionAssistantSideEffect(sessionSpend, appConfig, () =>
             this.runMemory(memoryMessages),
           );

@@ -1,11 +1,37 @@
 const express = require('express');
-const { generateCheckAccess } = require('@librechat/api');
-const { logger } = require('@librechat/data-schemas');
-const { PermissionTypes, Permissions } = require('librechat-data-provider');
-const { toggleUserMemories, getRoleByName } = require('~/models');
-const mem0 = require('~/server/services/Mem0Client');
-const asyncHandler = require('~/server/middleware/asyncHandler');
-const { requireJwtAuth } = require('~/server/middleware');
+const {
+  countTokens,
+  generateCheckAccess,
+  getMemoryAgentIdParam,
+  createAgentMemoryPartitionMiddleware,
+  blockFilteredMemoryContent,
+  projectStoredMemories,
+  createMemoryManagementHandlers,
+} = require('@librechat/api');
+const {
+  PermissionTypes,
+  PermissionBits,
+  ResourceType,
+  Permissions,
+  isValidMemoryKey,
+  MEMORY_KEY_ERROR_MESSAGE,
+} = require('librechat-data-provider');
+const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const {
+  getAllUserMemories,
+  getUserMemories,
+  toggleUserMemories,
+  getRoleByName,
+  createMemory,
+  deleteMemory,
+  setMemory,
+  setMemoryById,
+  deleteMemoryById,
+  getAgent,
+  getAgents,
+} = require('~/models');
+const { requireJwtAuth, configMiddleware } = require('~/server/middleware');
 
 const router = express.Router();
 
@@ -16,7 +42,17 @@ const checkMemoryRead = generateCheckAccess({
   permissions: [Permissions.USE, Permissions.READ],
   getRoleByName,
 });
+const checkMemoryCreate = generateCheckAccess({
+  permissionType: PermissionTypes.MEMORIES,
+  permissions: [Permissions.USE, Permissions.CREATE],
+  getRoleByName,
+});
 const checkMemoryUpdate = generateCheckAccess({
+  permissionType: PermissionTypes.MEMORIES,
+  permissions: [Permissions.USE, Permissions.UPDATE],
+  getRoleByName,
+});
+const checkMemoryDelete = generateCheckAccess({
   permissionType: PermissionTypes.MEMORIES,
   permissions: [Permissions.USE, Permissions.UPDATE],
   getRoleByName,
@@ -26,90 +62,222 @@ const checkMemoryOptOut = generateCheckAccess({
   permissions: [Permissions.USE, Permissions.OPT_OUT],
   getRoleByName,
 });
+const opaqueMemoryHandlers = createMemoryManagementHandlers({
+  setMemoryById,
+  deleteMemoryById,
+  projectStoredMemories,
+  countTokens,
+});
 
 router.use(requireJwtAuth);
 
-/**
- * Maps a Mem0 memory record to the frontend TUserMemory shape.
- */
-function toUserMemory(mem) {
-  return {
-    key: mem.id,
-    value: mem.memory,
-    updated_at: mem.updated_at || mem.created_at || new Date().toISOString(),
-    tokenCount: 0,
-  };
-}
+const agentPartitionDependencies = {
+  getAgent,
+  getRoleByName,
+  hasCapability,
+  checkPermission,
+};
+const validateBodyAgentPartition = createAgentMemoryPartitionMiddleware({
+  source: 'body',
+  ...agentPartitionDependencies,
+});
+const validateQueryAgentPartition = createAgentMemoryPartitionMiddleware({
+  source: 'query',
+  ...agentPartitionDependencies,
+});
+const validateDeletedAgentPartition = createAgentMemoryPartitionMiddleware({
+  source: 'query',
+  allowMissingAgent: true,
+  ...agentPartitionDependencies,
+});
+const createMemoryMiddleware = [
+  memoryPayloadLimit,
+  checkMemoryCreate,
+  validateBodyAgentPartition,
+  configMiddleware,
+];
+const updateMemoryMiddleware = [
+  memoryPayloadLimit,
+  checkMemoryUpdate,
+  validateQueryAgentPartition,
+  configMiddleware,
+];
+
+/** Resolves agent display names for agent-partitioned memories, restricted
+ *  to agents the requester can VIEW — `agentId` is caller-supplied on write,
+ *  so an unrestricted lookup would leak private agents' names. */
+const withAgentNames = async (memories, user) => {
+  const agentIds = [...new Set(memories.map((m) => m.agentId).filter(Boolean))];
+  if (agentIds.length === 0) {
+    return memories;
+  }
+  try {
+    const accessibleIds = await findAccessibleResources({
+      userId: user.id,
+      role: user.role,
+      resourceType: ResourceType.AGENT,
+      requiredPermissions: PermissionBits.VIEW,
+    });
+    const agents = await getAgents({ id: { $in: agentIds }, _id: { $in: accessibleIds } });
+    const namesById = new Map(agents.map((agent) => [agent.id, agent.name]));
+    return memories.map((memory) =>
+      memory.agentId
+        ? { ...memory, agentName: namesById.get(memory.agentId) ?? undefined }
+        : memory,
+    );
+  } catch (_error) {
+    return memories;
+  }
+};
 
 /**
  * GET /memories
- * Returns all memories for the authenticated user from Mem0.
+ * Returns all memories for the authenticated user, sorted by updated_at (newest first).
+ * Also includes memory usage percentage based on token limit.
  */
-router.get(
-  '/',
-  checkMemoryRead,
-  asyncHandler(async (req, res) => {
-    const memories = await mem0.listMemories(req.user.id);
-    const mapped = memories.map(toUserMemory);
-    const sorted = mapped.sort(
+router.get('/', checkMemoryRead, configMiddleware, async (req, res) => {
+  try {
+    const memories = await getAllUserMemories(req.user.id);
+    const projectedMemories = projectStoredMemories(memories, req.config?.filters);
+
+    const sortedMemories = (await withAgentNames(projectedMemories, req.user)).sort(
       (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
     );
 
+    /** Usage totals reflect the shared personal pool only — `tokenLimit`
+     *  applies per partition, matching the inline tools' enforcement. */
+    const totalTokens = memories.reduce((sum, memory) => {
+      return sum + (memory.agentId ? 0 : memory.tokenCount || 0);
+    }, 0);
+
+    const appConfig = req.config;
+    const memoryConfig = appConfig?.memory;
+    const tokenLimit = memoryConfig?.tokenLimit;
+    const charLimit = memoryConfig?.charLimit || 10000;
+
+    let usagePercentage = null;
+    if (tokenLimit && tokenLimit > 0) {
+      usagePercentage = Math.min(100, Math.round((totalTokens / tokenLimit) * 100));
+    }
+
     res.json({
-      memories: sorted,
-      totalTokens: 0,
-      tokenLimit: null,
-      charLimit: 10000,
-      usagePercentage: null,
+      memories: sortedMemories,
+      totalTokens,
+      tokenLimit: tokenLimit || null,
+      charLimit,
+      usagePercentage,
     });
-  }),
-);
+  } catch (_error) {
+    res.status(500).json({ error: 'Failed to retrieve memories.' });
+  }
+});
 
 /**
  * POST /memories
- * Manually adds a memory via Mem0.
- * Body: { key: string (ignored), value: string }
+ * Creates a new memory entry for the authenticated user.
+ * Body: { key: string, value: string }
+ * Returns 201 and { created: true, memory: <createdDoc> } when successful.
  */
-router.post(
-  '/',
-  memoryPayloadLimit,
-  checkMemoryRead,
-  asyncHandler(async (req, res) => {
-    const { value } = req.body;
+router.post('/', createMemoryMiddleware, async (req, res) => {
+  const { key, value } = req.body;
+  const agentId = getMemoryAgentIdParam(req.body.agentId);
 
-    if (typeof value !== 'string' || value.trim() === '') {
-      return res.status(400).json({ error: 'Value is required and must be a non-empty string.' });
+  if (typeof key !== 'string' || key.trim() === '') {
+    return res.status(400).json({ error: 'Key is required and must be a non-empty string.' });
+  }
+
+  if (typeof value !== 'string' || value.trim() === '') {
+    return res.status(400).json({ error: 'Value is required and must be a non-empty string.' });
+  }
+
+  if (!isValidMemoryKey(key.trim())) {
+    return res.status(400).json({
+      error: MEMORY_KEY_ERROR_MESSAGE,
+    });
+  }
+
+  const appConfig = req.config;
+  const memoryConfig = appConfig?.memory;
+  const charLimit = memoryConfig?.charLimit || 10000;
+
+  if (key.length > 1000) {
+    return res.status(400).json({
+      error: `Key exceeds maximum length of 1000 characters. Current length: ${key.length} characters.`,
+    });
+  }
+
+  if (value.length > charLimit) {
+    return res.status(400).json({
+      error: `Value exceeds maximum length of ${charLimit} characters. Current length: ${value.length} characters.`,
+    });
+  }
+
+  const normalizedMemory = { key: key.trim(), value: value.trim() };
+  if (blockFilteredMemoryContent(req, res, normalizedMemory)) {
+    return;
+  }
+
+  try {
+    const tokenCount = await countTokens(value);
+
+    const memories = await getUserMemories({ userId: req.user.id, agentId });
+
+    const appConfig = req.config;
+    const memoryConfig = appConfig?.memory;
+    const tokenLimit = memoryConfig?.tokenLimit;
+
+    if (tokenLimit) {
+      const currentTotalTokens = memories.reduce(
+        (sum, memory) => sum + (memory.tokenCount || 0),
+        0,
+      );
+      if (currentTotalTokens + tokenCount > tokenLimit) {
+        return res.status(400).json({
+          error: `Adding this memory would exceed the token limit of ${tokenLimit}. Current usage: ${currentTotalTokens} tokens.`,
+        });
+      }
     }
 
-    const result = await mem0.addMemories([{ role: 'user', content: value.trim() }], req.user.id);
-
-    const newId = result?.results?.[0]?.id;
-    const memory = {
-      key: newId || 'new',
+    const result = await createMemory({
+      userId: req.user.id,
+      key: key.trim(),
       value: value.trim(),
-      updated_at: new Date().toISOString(),
-      tokenCount: 0,
-    };
+      tokenCount,
+      agentId,
+    });
 
-    res.status(201).json({ created: true, memory });
-  }),
-);
+    if (!result.ok) {
+      return res.status(500).json({ error: 'Failed to create memory.' });
+    }
+
+    const updatedMemories = await getUserMemories({ userId: req.user.id, agentId });
+    const newMemory = updatedMemories.find((m) => m.key === key.trim());
+
+    res.status(201).json({ created: true, memory: newMemory });
+  } catch (error) {
+    if (error.message && error.message.includes('already exists')) {
+      return res.status(409).json({ error: 'Memory with this key already exists.' });
+    }
+    res.status(500).json({ error: error.message });
+  }
+});
 
 /**
  * PATCH /memories/preferences
- * Updates the user's memory preferences (enable/disable).
+ * Updates the user's memory preferences (e.g., enabling/disabling memories).
+ * Body: { memories: boolean }
+ * Returns 200 and { updated: true, preferences: { memories: boolean } } when successful.
  */
-router.patch(
-  '/preferences',
-  checkMemoryOptOut,
-  asyncHandler(async (req, res) => {
-    const { memories } = req.body;
+router.patch('/preferences', checkMemoryOptOut, async (req, res) => {
+  const { memories } = req.body;
 
-    if (typeof memories !== 'boolean') {
-      return res.status(400).json({ error: 'memories must be a boolean value.' });
-    }
+  if (typeof memories !== 'boolean') {
+    return res.status(400).json({ error: 'memories must be a boolean value.' });
+  }
 
+  try {
     const updatedUser = await toggleUserMemories(req.user.id, memories);
+
     if (!updatedUser) {
       return res.status(404).json({ error: 'User not found.' });
     }
@@ -120,71 +288,148 @@ router.patch(
         memories: updatedUser.personalization?.memories ?? true,
       },
     });
-  }),
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.patch(
+  '/id/:id',
+  memoryPayloadLimit,
+  checkMemoryUpdate,
+  validateQueryAgentPartition,
+  configMiddleware,
+  opaqueMemoryHandlers.updateById,
+);
+router.delete(
+  '/id/:id',
+  checkMemoryDelete,
+  validateDeletedAgentPartition,
+  opaqueMemoryHandlers.deleteById,
 );
 
 /**
  * PATCH /memories/:key
- * Mem0 memories are immutable — create new first, then delete old (safe ordering).
- * :key is the Mem0 memory ID.
+ * Updates the value of an existing memory entry for the authenticated user.
+ * Body: { key?: string, value: string }
+ * Returns 200 and { updated: true, memory: <updatedDoc> } when successful.
  */
-router.patch(
-  '/:key',
-  memoryPayloadLimit,
-  checkMemoryUpdate,
-  asyncHandler(async (req, res) => {
-    const { key: memoryId } = req.params;
-    const { value } = req.body || {};
+router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
+  const { key: urlKey } = req.params;
+  const { key: bodyKey, value } = req.body || {};
+  const agentId = getMemoryAgentIdParam(req.query.agentId);
 
-    if (typeof value !== 'string' || value.trim() === '') {
-      return res.status(400).json({ error: 'Value is required and must be a non-empty string.' });
-    }
+  if (typeof value !== 'string' || value.trim() === '') {
+    return res.status(400).json({ error: 'Value is required and must be a non-empty string.' });
+  }
 
-    const result = await mem0.addMemories([{ role: 'user', content: value.trim() }], req.user.id);
+  if (bodyKey !== undefined && typeof bodyKey !== 'string') {
+    return res.status(400).json({ error: 'Key must be a string.' });
+  }
 
-    const newId = result?.results?.[0]?.id;
-    if (!newId) {
-      return res.status(500).json({ error: 'Failed to create replacement memory' });
-    }
+  const newKey = bodyKey === undefined ? urlKey : bodyKey.trim();
 
-    try {
-      await mem0.deleteMemory(memoryId);
-    } catch (deleteError) {
-      logger.warn('[PATCH /memories/:key] New memory created but old memory deletion failed', {
-        oldId: memoryId,
-        newId,
-        error: deleteError.message,
-      });
-    }
-
-    res.json({
-      updated: true,
-      memory: {
-        key: newId,
-        value: value.trim(),
-        updated_at: new Date().toISOString(),
-        tokenCount: 0,
-      },
+  if (newKey !== urlKey && !isValidMemoryKey(newKey)) {
+    return res.status(400).json({
+      error: MEMORY_KEY_ERROR_MESSAGE,
     });
-  }),
-);
+  }
+
+  const appConfig = req.config;
+  const memoryConfig = appConfig?.memory;
+  const charLimit = memoryConfig?.charLimit || 10000;
+
+  if (newKey.length > 1000) {
+    return res.status(400).json({
+      error: `Key exceeds maximum length of 1000 characters. Current length: ${newKey.length} characters.`,
+    });
+  }
+
+  if (value.length > charLimit) {
+    return res.status(400).json({
+      error: `Value exceeds maximum length of ${charLimit} characters. Current length: ${value.length} characters.`,
+    });
+  }
+
+  if (blockFilteredMemoryContent(req, res, { key: newKey, value })) {
+    return;
+  }
+
+  try {
+    const tokenCount = await countTokens(value);
+
+    const memories = await getUserMemories({ userId: req.user.id, agentId });
+    const existingMemory = memories.find((m) => m.key === urlKey);
+
+    if (!existingMemory) {
+      return res.status(404).json({ error: 'Memory not found.' });
+    }
+
+    if (newKey !== urlKey) {
+      const keyExists = memories.find((m) => m.key === newKey);
+      if (keyExists) {
+        return res.status(409).json({ error: 'Memory with this key already exists.' });
+      }
+
+      const createResult = await createMemory({
+        userId: req.user.id,
+        key: newKey,
+        value,
+        tokenCount,
+        agentId,
+      });
+
+      if (!createResult.ok) {
+        return res.status(500).json({ error: 'Failed to create new memory.' });
+      }
+
+      const deleteResult = await deleteMemory({ userId: req.user.id, key: urlKey, agentId });
+      if (!deleteResult.ok) {
+        return res.status(500).json({ error: 'Failed to delete old memory.' });
+      }
+    } else {
+      const result = await setMemory({
+        userId: req.user.id,
+        key: newKey,
+        value,
+        tokenCount,
+        agentId,
+      });
+
+      if (!result.ok) {
+        return res.status(500).json({ error: 'Failed to update memory.' });
+      }
+    }
+
+    const updatedMemories = await getUserMemories({ userId: req.user.id, agentId });
+    const updatedMemory = updatedMemories.find((m) => m.key === newKey);
+
+    res.json({ updated: true, memory: updatedMemory });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 /**
  * DELETE /memories/:key
- * Deletes a memory by its Mem0 ID.
+ * Deletes a memory entry for the authenticated user.
+ * Returns 200 and { deleted: true } when successful.
  */
-router.delete(
-  '/:key',
-  checkMemoryUpdate,
-  asyncHandler(async (req, res) => {
-    const { key: memoryId } = req.params;
+router.delete('/:key', checkMemoryDelete, validateDeletedAgentPartition, async (req, res) => {
+  const { key } = req.params;
+  const agentId = getMemoryAgentIdParam(req.query.agentId);
 
-    const success = await mem0.deleteMemory(memoryId);
-    if (!success) {
+  try {
+    const result = await deleteMemory({ userId: req.user.id, key, agentId });
+
+    if (!result.ok) {
       return res.status(404).json({ error: 'Memory not found.' });
     }
+
     res.json({ deleted: true });
-  }),
-);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 module.exports = router;
