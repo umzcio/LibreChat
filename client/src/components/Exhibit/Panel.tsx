@@ -1,9 +1,9 @@
-import { useCallback, useMemo, useState } from 'react';
+import { Suspense, useCallback, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { parseDraft } from '@librechat/chat/react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import { CodeXml, ExternalLink, Eye, MessageSquarePlus } from 'lucide-react';
+import { PermissionBits, ResourceType, dataService } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactKind, TArtifactVersionRef } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ArtifactAddress } from './Viewer';
@@ -17,8 +17,9 @@ import {
 } from '~/data-provider/Exhibits';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import { lazyWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
-import PublicLink from './public/Section';
+import useMembers from './embed/useMembers';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
@@ -29,9 +30,13 @@ import Versions from './Versions';
 import Outdated from './Outdated';
 import Problems from './Problems';
 import CopyLink from './CopyLink';
+import MakeCopy from './MakeCopy';
+import Sharing from './Sharing';
 import Drawing from './Drawing';
 import Viewer from './Viewer';
 import Code from './Code';
+
+const Live = lazyWithRecovery(() => import('./live/Live'));
 
 function addressOf(data: TArtifactAddress | undefined, error: unknown): ArtifactAddress {
   if (error) {
@@ -139,6 +144,20 @@ export default function Panel({
   }, [isPruned, findNewest, onShow, refetch]);
 
   const { findings, take } = useFindings(artifactId, data?.version);
+  /** Only for a page that reads live data the rest is loaded. */
+  const {
+    members,
+    take: answer,
+    serve,
+  } = useMembers({
+    artifactId,
+    live: data?.version.live,
+    title: known?.title ?? title,
+    version: data?.version.number,
+  });
+  const slots = useMemo(() => ({ open: dataService.openArtifactEmbed, serve }), [serve]);
+  const [round, setRound] = useState(0);
+  const reload = useCallback(() => setRound((count) => count + 1), []);
   const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
   const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
@@ -181,8 +200,28 @@ export default function Panel({
         absent={absent}
         onRenew={load}
         onFindings={take}
+        onCall={answer}
+        slots={slots}
+        round={round}
         footer={
-          address.status === 'ready' && findings && <Problems findings={findings} onFix={ask} />
+          address.status === 'ready' && (
+            <>
+              {findings && <Problems findings={findings} onFix={ask} />}
+              {data && members.length > 0 && (
+                <Suspense fallback={null}>
+                  <Live
+                    key={`${artifactId}:${data.version.number}`}
+                    members={members}
+                    page={{ artifactId, version: data.version.number }}
+                    isHidden={isCode}
+                    title={known?.title ?? title}
+                    origin={new URL(data.url).origin}
+                    onReload={reload}
+                  />
+                </Suspense>
+              )}
+            </>
+          )
         }
         cover={draft && <Drawing draft={draft} title={title} />}
         code={
@@ -270,18 +309,33 @@ export default function Panel({
                 />
               )}
               <CopyLink url={url} />
+              {onClose && (
+                <MakeCopy
+                  artifact={known}
+                  version={shown ?? known.currentVersion}
+                  /** With the other buttons of an editor there would be no room for the title. */
+                  className={can(PermissionBits.EDIT) ? '@max-md/exhibit:hidden' : undefined}
+                />
+              )}
               {shown !== undefined && (
                 <Versions artifactId={artifactId} version={shown} onShow={show} />
               )}
               {can(PermissionBits.SHARE) && (
                 <GenericGrantAccessDialog
                   compact
+                  /** Its icon and name still tell who has access where the word has no room. */
+                  buttonClassName="@max-md/exhibit:[&>:last-child]:hidden"
                   resourceDbId={known._id}
                   resourceName={known.title}
                   resourceType={ResourceType.ARTIFACT}
                   onGrantAccess={refresh}
                   extra={
-                    <PublicLink artifactId={artifactId} shown={shown ?? known.currentVersion} />
+                    <Sharing
+                      artifactId={artifactId}
+                      kind={known.kind}
+                      isLive={known.isLive}
+                      shown={shown ?? known.currentVersion}
+                    />
                   }
                 />
               )}

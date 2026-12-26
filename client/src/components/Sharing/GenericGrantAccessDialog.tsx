@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Link, CopyCheck } from 'lucide';
-import { Share2Icon, AlertCircle } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import { AccessRoleIds, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
 import {
   Alert,
-  Label,
   Button,
   Spinner,
   Skeleton,
@@ -20,6 +19,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TPrincipal } from 'librechat-data-provider';
+import type { Audience } from './audience';
 import {
   useResourcePermissionState,
   useCopyToClipboard,
@@ -33,6 +33,8 @@ import PublicSharingToggle from './PublicSharingToggle';
 import { SelectedPrincipalsList } from './PeoplePicker';
 import { MenuContainerContext } from './container';
 import { permissionErrorKey } from './errors';
+import { getAudience } from './audience';
+import Trigger from './Trigger';
 import { cn } from '~/utils';
 
 export default function GenericGrantAccessDialog({
@@ -52,6 +54,7 @@ export default function GenericGrantAccessDialog({
   open,
   onOpenChange,
   triggerRef,
+  sharedWith,
 }: {
   resourceDbId?: string | null;
   resourceId?: string | null;
@@ -62,7 +65,7 @@ export default function GenericGrantAccessDialog({
   onGrantAccess?: (shares: TPrincipal[], isPublic: boolean, publicRole?: AccessRoleIds) => void;
   disabled?: boolean;
   buttonClassName?: string;
-  /** Draws the trigger as one of a bar's quiet icon actions, keeping its count. */
+  /** Draws the trigger as one of a bar's quiet actions. */
   compact?: boolean;
   /**
    * Lets the caller share with everyone where no role permission says so: a resource whose
@@ -79,6 +82,9 @@ export default function GenericGrantAccessDialog({
   onOpenChange?: (open: boolean) => void;
   /** Where focus returns when a controlled dialog closes. */
   triggerRef?: React.RefObject<HTMLElement | null>;
+  /** How many it is shared with besides its owner, where the caller knows. The list of them is then
+   *  loaded when the dialog opens, and not for the button. */
+  sharedWith?: number;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -98,9 +104,6 @@ export default function GenericGrantAccessDialog({
   const typeFilter = canEditAgentInsights ? null : scopes.filter;
   const canSearch = canEditAgentInsights || scopes.types.length > 0;
 
-  /** Nothing grantable at all keeps the dialog closed, as before: it would have nothing to do. */
-  const canUseShareDialog = canSearch || canSharePublic;
-
   const {
     config,
     permissionsData,
@@ -116,7 +119,23 @@ export default function GenericGrantAccessDialog({
     setIsPublic,
     publicRole,
     setPublicRole,
-  } = useResourcePermissionState(resourceType, resourceDbId, isModalOpen);
+  } = useResourcePermissionState(
+    resourceType,
+    resourceDbId,
+    isModalOpen,
+    sharedWith == null || isModalOpen,
+  );
+  /** Until the list is there, the count stands in for it. */
+  const knownShares = permissionsData == null ? sharedWith : undefined;
+
+  /** An owner can take a project back from everybody even when their role may not share it now. */
+  const hasRevocable =
+    resourceType === ResourceType.PROJECT &&
+    (currentIsPublic ||
+      (knownShares ?? 0) > 0 ||
+      currentShares.some((share) => share.accessRoleId !== config?.defaultOwnerRoleId));
+  /** Nothing to grant or to take back keeps the dialog closed: it would have nothing to do. */
+  const canUseShareDialog = canSearch || canSharePublic || hasRevocable;
 
   /** State for unified list of all shares (existing + newly added) */
   const [allShares, setAllShares] = useState<TPrincipal[]>([]);
@@ -277,9 +296,6 @@ export default function GenericGrantAccessDialog({
     setUncontrolledOpen(next);
   };
 
-  // Validation and calculated values
-  const totalCurrentShares = currentShares.length + (currentIsPublic ? 1 : 0);
-
   // Check if there's at least one owner (user, group, or public with owner role)
   const hasAtLeastOneOwner =
     allShares.some((share) => share.accessRoleId === config?.defaultOwnerRoleId) ||
@@ -289,8 +305,7 @@ export default function GenericGrantAccessDialog({
   const hasPublicChanges = isPublic !== currentIsPublic || publicRole !== currentPublicRole;
   const submitButtonActive = hasChanges || hasPublicChanges;
 
-  // On permissions load failure, keep a compact trigger-sized button so the layout holds,
-  // surfacing the error (and a retry on click) through a tooltip.
+  /** Without the permissions the button names no audience: it says so and reads them again. */
   if (permissionsError) {
     return (
       <TooltipAnchor
@@ -298,76 +313,43 @@ export default function GenericGrantAccessDialog({
         render={
           <Button
             size="sm"
-            variant="outline"
             type="button"
-            disabled={disabled}
+            variant={compact ? 'ghost' : 'outline'}
+            disabled={disabled || isFetchingPermissions}
             onClick={() => refetchPermissions()}
-            aria-label={localize('com_ui_permissions_failed_load')}
-            className={cn('h-9', buttonClassName)}
+            aria-label={`${localize('com_ui_retry')}: ${localize('com_ui_permissions_failed_load')}`}
+            className={cn(!compact && 'h-9', buttonClassName)}
           >
-            <div className="text-text-destructive flex min-w-[2rem] items-center justify-center">
-              <span className="flex h-6 w-6 items-center justify-center">
-                {isFetchingPermissions ? (
-                  <Spinner className="h-4 w-4" />
-                ) : (
-                  <AlertCircle className="icon-md h-4 w-4" aria-hidden="true" />
-                )}
-              </span>
-            </div>
+            {isFetchingPermissions ? (
+              <Spinner className="size-4" />
+            ) : (
+              <AlertCircle className="text-text-destructive size-4" aria-hidden="true" />
+            )}
+            <span>{localize('com_ui_retry')}</span>
           </Button>
         }
       />
     );
   }
 
-  const compactTrigger = (
-    <Button
-      size="sm"
-      variant="ghost"
-      aria-label={localize('com_ui_share_var', {
-        0: config?.getShareMessage(resourceName, localize),
-      })}
-      type="button"
-      disabled={disabled}
-    >
-      <Share2Icon className="size-4" aria-hidden="true" />
-      {totalCurrentShares > 0 && <span className="tabular-nums">{totalCurrentShares}</span>}
-    </Button>
-  );
-
-  const defaultTrigger = (
-    <Button
-      size="sm"
-      variant="outline"
-      aria-label={localize('com_ui_share_var', {
-        0: config?.getShareMessage(resourceName, localize),
-      })}
-      type="button"
-      disabled={disabled}
-      className={cn('h-9', buttonClassName)}
-    >
-      <div className="text-status-info flex min-w-[2rem] items-center justify-center gap-2">
-        <span className="flex h-6 w-6 items-center justify-center">
-          <Share2Icon className="icon-md h-4 w-4" />
-        </span>
-        {totalCurrentShares > 0 && (
-          <Label variant="secondary" className="cursor-pointer text-sm font-medium">
-            {totalCurrentShares}
-          </Label>
-        )}
-      </div>
-    </Button>
-  );
-  let TriggerComponent: React.ReactNode = defaultTrigger;
-  if (children) {
-    TriggerComponent = children;
-  } else if (compact) {
-    TriggerComponent = compactTrigger;
-  }
-
   const shareTitle = localize('com_ui_share_var', {
     0: config?.getShareMessage(resourceName, localize),
   });
+  let audience: Audience | undefined;
+  if (permissionsData) {
+    audience = getAudience({
+      shares: currentShares,
+      isPublic: currentIsPublic,
+      ownerRole: config.defaultOwnerRoleId,
+      userId: user?.id,
+    });
+  } else if (knownShares != null) {
+    audience = knownShares > 0 ? 'shared' : 'you';
+  }
+  /** An artifact can have a public link besides these permissions, which the button does not know. */
+  if (resourceType === ResourceType.ARTIFACT && (audience === 'you' || audience === 'owner')) {
+    audience = 'unsaid';
+  }
 
   /** The signed-in user's grant stays in the draft but is not listed while it is the draft's only
    *  ownership path (no other owner grant, no public owner role), so "only you" is the baseline.
@@ -394,11 +376,23 @@ export default function GenericGrantAccessDialog({
 
   const dialog = (
     <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} triggerRef={triggerRef} modal>
-      {!controlled && <OGDialogTrigger asChild>{TriggerComponent}</OGDialogTrigger>}
+      {!controlled && (
+        <OGDialogTrigger asChild>
+          {children || (
+            <Trigger
+              title={shareTitle}
+              audience={audience}
+              compact={compact}
+              disabled={disabled}
+              className={buttonClassName}
+            />
+          )}
+        </OGDialogTrigger>
+      )}
       <OGDialogContent
         ref={setMenuContainer}
         className={cn(
-          'flex max-h-[90dvh] w-11/12 flex-col gap-0 overflow-visible p-0',
+          'flex max-h-[90dvh] w-11/12 flex-col gap-0 overflow-visible',
           wide ? 'max-w-xl' : 'max-w-lg',
         )}
         onOpenAutoFocus={(event) => {
@@ -410,7 +404,7 @@ export default function GenericGrantAccessDialog({
           }
         }}
       >
-        <OGDialogHeader className="shrink-0 px-6 pe-14 pt-6 pb-4 text-start">
+        <OGDialogHeader className="shrink-0 pe-8 pb-4 text-start">
           <TooltipAnchor
             description={shareTitle}
             side="bottom"
@@ -430,7 +424,7 @@ export default function GenericGrantAccessDialog({
         </OGDialogHeader>
 
         <div
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 pb-2"
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-2"
           aria-busy={isLoadingPermissions}
         >
           {notice}
@@ -476,7 +470,7 @@ export default function GenericGrantAccessDialog({
                 )}
               </>
             ))}
-          {canSharePublic && (
+          {!isLoadingPermissions && (canSharePublic || (hasRevocable && currentIsPublic)) && (
             <PublicSharingToggle
               isPublic={isPublic}
               publicRole={publicRole}
@@ -489,7 +483,7 @@ export default function GenericGrantAccessDialog({
           {extra}
         </div>
 
-        <OGDialogFooter className="shrink-0 flex-row items-center justify-between gap-3 px-6 pt-4 pb-6">
+        <OGDialogFooter className="shrink-0 flex-row items-center justify-between gap-3 pt-4">
           <div className="flex">
             {resourceId && resourceUrl && (
               <Button
@@ -517,6 +511,7 @@ export default function GenericGrantAccessDialog({
             variant="submit"
             onClick={handleSave}
             disabled={
+              isLoadingPermissions ||
               updatePermissionsMutation.isLoading ||
               !submitButtonActive ||
               (hasChanges && !hasAtLeastOneOwner)

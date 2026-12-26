@@ -1,15 +1,21 @@
+import path from 'node:path';
 import type { Setup } from './server.mts';
 
 /** The model endpoint; its provider is scripted (`provider.mts`). */
 export const PROVIDER = 'Golden';
 /** The same provider behind Anthropic's protocol. */
 export const NATIVE = 'Golden Messages';
+/** The same provider again, which wants the reasoning of earlier tool calls back. */
+export const THINKING = 'Golden Thinking';
 
 /** A word that the content filter keeps from the model, where a setup has one. */
 export const BLOCKED = 'BLOCKED';
 
 /** The same for a word that only memories are filtered for. */
 export const UNWANTED = 'UNWANTED';
+
+/** The model spec and the agent it names, where a setup enforces model specs. */
+export const OFFERED = { spec: 'golden-offered', agent: 'agent_golden_offered' };
 
 /** Turns are scripted per model, so each role in a case has a model of its own. */
 export const MODELS = {
@@ -20,6 +26,7 @@ export const MODELS = {
   native: 'golden-native',
   /** What an agent on the native protocol is changed to. */
   successor: 'golden-native-successor',
+  thinker: 'golden-thinker',
 } as const;
 
 /**
@@ -36,7 +43,20 @@ export const COUNTED = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
+  {
+    approvalSeconds,
+    audited,
+    limited,
+    filtered,
+    delegated,
+    exhibits,
+    shown,
+    counted,
+    code,
+    hook,
+    stable,
+    enforced,
+  }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -50,6 +70,19 @@ export function createConfig(
     version: '1.3.11',
     cache: true,
     ...(counted && COUNTED.config),
+    ...(enforced && {
+      modelSpecs: {
+        enforce: true,
+        list: [
+          {
+            name: OFFERED.spec,
+            label: 'Golden',
+            preset: { endpoint: 'agents', agent_id: OFFERED.agent },
+          },
+        ],
+      },
+    }),
+    ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
     ...(exhibits && {
       exhibits: {
@@ -127,13 +160,28 @@ export function createConfig(
           ...(code ? ['execute_code'] : []),
         ],
         fileSharing: { enabled: true },
+        ...(stable && { promptCache: { stableContext: true } }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: {
           background: { enabled: true },
+          a2a: { enabled: true },
           ...(delegated && { integrations: { mode: 'delegated' } }),
         },
         /* With approvals on, the results of a batch are passed on together. */
-        toolApproval: { enabled: !exhibits, mode: 'bypass', ask: ['mcp:plain:guarded'] },
+        toolApproval: {
+          enabled: !exhibits,
+          mode: 'bypass',
+          ask: ['mcp:plain:guarded'],
+          ...(hook && {
+            hooks: [
+              {
+                module: path.join(import.meta.dirname, 'hook.cjs'),
+                matcher: '^echo_mcp_plain$',
+                options: { file: hook },
+              },
+            ],
+          }),
+        },
       },
       custom: [
         {
@@ -152,6 +200,15 @@ export function createConfig(
           models: { default: [MODELS.native, MODELS.successor], fetch: false },
           titleConvo: false,
           modelDisplayLabel: NATIVE,
+        },
+        {
+          name: THINKING,
+          apiKey: 'golden-provider-key',
+          baseURL: urls.provider,
+          models: { default: [MODELS.thinker], fetch: false },
+          titleConvo: false,
+          modelDisplayLabel: THINKING,
+          customParams: { includeReasoningHistory: true },
         },
       ],
     },

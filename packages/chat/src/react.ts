@@ -4,6 +4,7 @@ export * from './react/stream';
 export * from './react/subagents';
 export * from './react/usage';
 export * from './react/thread';
+export * from './react/recall';
 export * from './react/latest';
 export { useShared } from './react/shared';
 export * from './react/approval';
@@ -97,12 +98,21 @@ export { ComposerRestoreProvider, useComposerRestoreHost } from './react/steer/r
 export type { RestoreToComposer, RewakeDrain, ComposerRestoreHost } from './react/steer/restore';
 export {
   getReasoningStateKey,
+  replyDraftsByConvoId,
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   clearPendingComposerContext,
   pendingReasoningOverrideFamily,
   clearPendingReasoningOverrides,
 } from './react/composer';
+export {
+  stagePassage,
+  countPassages,
+  canStagePassage,
+  replyTargetByConvoId,
+} from './react/replies';
+export type { Anchor, ReplyTarget, StageOutcome } from './react/replies';
 export {
   submissionByIndex,
   clearSubmissions,
@@ -181,6 +191,8 @@ export {
   sideChatRequestAtom,
   sideChatAvailableAtom,
 } from './react/side/state';
+export { requestSideChat } from './react/side/request';
+export type { SideChatRequest } from './react/side/request';
 export type { SideChatBeside } from './react/side/state';
 export type { SideChat } from './react/side/state';
 export { useSideChatHost, SideChatHostProvider } from './react/side/host';

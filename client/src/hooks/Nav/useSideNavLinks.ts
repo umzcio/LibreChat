@@ -1,14 +1,9 @@
 import { useMemo } from 'react';
+import { SectionIcons } from '@librechat/client';
 import {
-  Bot,
-  Cable,
   Bookmark,
   Workflow,
-  NotebookPen,
   BookOpenText,
-  ScrollText,
-  BookOpen,
-  Blocks,
   ArrowRightToLine,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -120,7 +115,7 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_sidepanel_agent_builder',
         label: '',
-        icon: Bot,
+        icon: SectionIcons.agents,
         id: EModelEndpoint.agents,
         Component: AgentPanelSwitch,
       });
@@ -130,7 +125,7 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_ui_skills',
         label: '',
-        icon: Blocks,
+        icon: SectionIcons.skills,
         id: 'skills',
         Component: SkillsAccordion,
       });
@@ -156,7 +151,7 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_ui_prompts',
         label: '',
-        icon: BookOpen,
+        icon: SectionIcons.prompts,
         id: 'prompts',
         Component: PromptsPanel,
       });
@@ -195,7 +190,7 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_ui_mcp_servers',
         label: '',
-        icon: Cable,
+        icon: SectionIcons.mcp,
         id: 'mcp-builder',
         Component: MCPBuilderPanel,
       });

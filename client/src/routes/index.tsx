@@ -23,6 +23,7 @@ import WithRum from '~/lib/rum/WithRum';
 import ShareEntry from './ShareEntry';
 import ChatRoute from './ChatRoute';
 import Moved from './Moved';
+import Home from './Home';
 import Root from './Root';
 
 const AuthLayout = () => (
@@ -64,6 +65,9 @@ const loadProjectWorkspace = () =>
   importWithRecovery(() => import('~/components/Projects')).then((m) => ({
     Component: m.ProjectWorkspaceRoute,
   }));
+
+const loadProjectChat = () =>
+  importWithRecovery(() => import('./ProjectChatRoute')).then((m) => ({ Component: m.default }));
 
 /** These render messages (search results and reviewed conversations) or the agent marketplace,
  *  none of which a fresh chat shows, so they load when first visited; `ShareEntry` does the
@@ -237,12 +241,24 @@ export const router = createBrowserRouter(
             dashboardRoutes,
             codeSetupRoute,
             {
+              /** Fills the window like a shared link, so it sits outside the app's layout. */
+              path: 'workspace/projects/:projectId/chats/:chatId',
+              lazy: loadProjectChat,
+            },
+            {
+              path: 'background-sign-in',
+              lazy: () =>
+                importWithRecovery(() => import('./BackgroundSignInRoute')).then((m) => ({
+                  Component: m.default,
+                })),
+            },
+            {
               path: '/',
               element: <Root />,
               children: [
                 {
                   index: true,
-                  element: <Navigate to="/c/new" replace={true} />,
+                  element: <Home />,
                 },
                 {
                   path: 'c/:conversationId?',

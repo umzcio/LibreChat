@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { TArtifactError, TArtifactLink } from 'librechat-data-provider';
+import type { TArtifactKind, TArtifactError, TArtifactLink } from 'librechat-data-provider';
 import { PublicLinksContext } from '../offer';
 import Section from '../Section';
 
@@ -12,6 +12,7 @@ jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   const replaced = {
     getArtifactLink: jest.fn(),
+    getArtifactHidden: jest.fn(),
     saveArtifactLink: jest.fn(),
     withdrawArtifactLink: jest.fn(),
   };
@@ -28,6 +29,7 @@ jest.mock('@librechat/client', () => ({
 }));
 
 const read = jest.mocked(dataService.getArtifactLink);
+const hidden = jest.mocked(dataService.getArtifactHidden);
 const save = jest.mocked(dataService.saveArtifactLink);
 const withdraw = jest.mocked(dataService.withdrawArtifactLink);
 
@@ -47,11 +49,11 @@ const failure = (status: number, error: TArtifactError['error']): AxiosError => 
   return new AxiosError('failed', String(status), config, undefined, response);
 };
 
-function show({ offered = true }: { offered?: boolean } = {}) {
+function show({ kind = 'html', offered = true }: { kind?: TArtifactKind; offered?: boolean } = {}) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <PublicLinksContext.Provider value={offered}>
-        <Section artifactId="one" shown={3} />
+        <Section artifactId="one" kind={kind} shown={3} />
       </PublicLinksContext.Provider>
     </QueryClientProvider>,
   );
@@ -98,6 +100,12 @@ it('lets a sharer whose role may not make links see and withdraw one that exists
   await userEvent.click(within(asked).getByRole('button', { name: 'Withdraw' }));
   await waitFor(() => expect(withdraw).toHaveBeenCalledTimes(1));
   expect(save).not.toHaveBeenCalled();
+});
+
+it('says that the source code of a React artifact is not given out', async () => {
+  show({ kind: 'react' });
+  expect(await screen.findByText(/the finished page, not its source code/)).toBeInTheDocument();
+  expect(screen.queryByText(/can see all files/)).not.toBeInTheDocument();
 });
 
 it('makes a link for the version on screen unless the newest is chosen', async () => {
@@ -177,4 +185,56 @@ it('says when too many links were changed', async () => {
   show();
   await userEvent.click(await screen.findByRole('button', { name: 'Make public link' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Try again in a minute');
+});
+
+describe('for a page that shows other artifacts', () => {
+  beforeEach(() => {
+    read.mockResolvedValue({ link: null, hasEmbeds: true });
+    hidden.mockResolvedValue({
+      places: [
+        { name: 'costs', title: 'Costs\u202E', reason: 'no_link' },
+        { name: 'wages', reason: 'not_shared' },
+        { name: 'sales', title: 'Sales', reason: 'other_version' },
+      ],
+    });
+  });
+  const items = async () =>
+    (await screen.findAllByRole('listitem')).map(({ textContent }) => textContent);
+
+  it('names what visitors will not see, before and after there is a link', async () => {
+    show();
+    const lines = [
+      'CostsU+202E: has no public link',
+      'wages: you cannot make it public',
+      'Sales: its public link shows another version',
+    ];
+    expect(await items()).toEqual(lines);
+    expect(save).not.toHaveBeenCalled();
+    expect(hidden.mock.calls).toEqual([['one', 3]]);
+    await userEvent.click(radio('Always the newest'));
+    await waitFor(() => expect(hidden).toHaveBeenLastCalledWith('one', 'live'));
+    await userEvent.click(screen.getByRole('button', { name: 'Make public link' }));
+    await screen.findByRole('textbox', { name: 'Public address' });
+    expect(await items()).toEqual(lines);
+  });
+
+  it('says so when it cannot tell, and nothing when visitors see everything', async () => {
+    hidden.mockRejectedValueOnce(failure(500, { code: 'server_error' }));
+    const { unmount } = show();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^Could not check/);
+    expect(screen.getByRole('button', { name: 'Make public link' })).toBeEnabled();
+    unmount();
+    hidden.mockResolvedValue({ places: [] });
+    show();
+    await screen.findByRole('button', { name: 'Make public link' });
+    await waitFor(() => expect(hidden).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/With your link, visitors will not see/)).not.toBeInTheDocument();
+  });
+
+  it('asks nothing where pages can show no others', async () => {
+    read.mockResolvedValue({ link: null });
+    show();
+    await screen.findByRole('button', { name: 'Make public link' });
+    expect(hidden).not.toHaveBeenCalled();
+  });
 });

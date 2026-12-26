@@ -6,7 +6,11 @@ import {
   isAllDataRetention,
   isForcedTemporaryRetention,
 } from 'librechat-data-provider';
-import type { AppConfig, ResponseTurnWrites } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  ResponseTurnWrites,
+  IAgentEventActorContextMeta,
+} from '@librechat/data-schemas';
 import type { Response as HttpResponse } from 'express';
 import type { RequestHandler } from 'express';
 import type {
@@ -42,6 +46,11 @@ import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
+import { storedFinishReason } from './segments';
+import { responseContextMeta } from './types';
+
+/** Names the conversation of an agent that has no name. */
+export const UNTITLED_RESPONSE = 'Open Responses Conversation';
 
 const inputSenders: Record<InternalMessage['role'], string> = {
   user: 'User',
@@ -68,6 +77,7 @@ export function withResponsePersistenceErrors(handler: RequestHandler): RequestH
 export interface ResponseHistoryMessage extends StoredResponseMessage {
   content?: unknown;
   metadata?: Record<string, unknown>;
+  contextMeta?: Partial<IAgentEventActorContextMeta>;
   responseFileReplay?: string;
   expiredAt?: Date | null;
   isUserSubmitted?: boolean;
@@ -81,6 +91,7 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'messageId'
     | 'isCreatedByUser'
     | 'text'
+    | 'contextMeta'
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -181,7 +192,12 @@ const reasoningEntry = z.object({
 });
 
 export async function loadForegroundResponseHistory(
-  input: { conversationId: string; userId: string; previousResponseId?: string },
+  input: {
+    conversationId: string;
+    userId: string;
+    previousResponseId?: string;
+    ownBranch?: boolean;
+  },
   deps: {
     getMessages: (
       query: {
@@ -197,8 +213,9 @@ export async function loadForegroundResponseHistory(
     const messages = selectResponseHistory(
       (await deps.getMessages({ conversationId: input.conversationId, user: input.userId })) ?? [],
       input.previousResponseId,
+      input.ownBranch,
     );
-    if (input.previousResponseId?.startsWith('resp_') && messages.length === 0)
+    if ((input.ownBranch || input.previousResponseId?.startsWith('resp_')) && messages.length === 0)
       throw new ResponsePersistenceError();
     // A source can hold a whole document, and the branch is known only after the first read. So
     // the private bytes come in a second one, for that branch, and only when it has files.
@@ -264,6 +281,9 @@ export async function loadForegroundResponseHistory(
         content,
         ...(calls?.length && { pendingClientCalls: calls }),
         ...(verified && { clientToolOrigin: verified }),
+        ...(message.contextMeta &&
+          !message.isUserSubmitted &&
+          !message.isCreatedByUser && { contextMeta: message.contextMeta }),
         messageId: message.messageId,
         isCreatedByUser: message.isCreatedByUser === true,
         ...(message.text !== undefined && { text: message.text }),
@@ -287,11 +307,16 @@ export function projectStoredResponseMessage(
   parentMessageId: string,
   mcpServerNames?: Readonly<Record<string, string>>,
   privateReasoning: ResponseReasoningReceipt[] = getPrivateResponseReasoning(response),
+  /** The API key that receives this answer. */
+  keyId?: string,
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
+  contextMeta?: IAgentEventActorContextMeta;
   metadata: {
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
+      keyId?: string;
       toolsJson?: string;
+      incompleteDetails?: Response['incomplete_details'];
       previousResponseId: Response['previous_response_id'];
       createdAt: number;
       completedAt: number | null;
@@ -302,20 +327,26 @@ export function projectStoredResponseMessage(
   const pending = pendingResponseCalls(response);
   return {
     ...projectResponseMessage(response, mcpServerNames),
+    ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),
     parentMessageId,
     metadata: {
       responseReceipt: {
+        ...(keyId && { keyId }),
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
         outputLayout: response.output
           .flatMap((item): StoredResponseOutputLayout[] => {
-            if (item.type === 'reasoning')
-              return item.encrypted_content?.startsWith('lc_reason_1.')
-                ? [{ type: 'reasoning', id: item.id, encryptedContent: item.encrypted_content }]
+            const cut = item.status === 'incomplete' && { status: item.status };
+            if (item.type === 'reasoning') {
+              const { id, encrypted_content: encryptedContent } = item;
+              return encryptedContent?.startsWith('lc_reason_1.')
+                ? [{ type: 'reasoning', id, encryptedContent, ...cut }]
                 : [];
+            }
             return [
               {
                 id: item.id,
                 type: item.type,
+                ...cut,
                 ...(item.type === 'message'
                   ? describeTextParts(item.content)
                   : {
@@ -340,6 +371,7 @@ export function projectStoredResponseMessage(
         ...(response.accounting && { accounting: response.accounting }),
         status: response.status,
         error: response.error,
+        ...(response.incomplete_details && { incompleteDetails: response.incomplete_details }),
         background: response.background,
         usage: response.usage,
         previousResponseId: response.previous_response_id,
@@ -684,9 +716,15 @@ export interface ResponsePersistenceDependencies {
       title?: string;
       model?: string | null;
     },
-    options: { context: string; initialAgentId: string | null },
+    options: {
+      context: string;
+      titleSource: 'initial';
+      initialAgentId: string | null;
+      createdAtOnInsert?: Date;
+    },
   ) => Promise<unknown>;
   announceReply: (announcement: ReplyAnnouncement) => Promise<unknown>;
+  /** The title of the conversation this turn creates. A stored conversation keeps its own. */
   resolveTitle: (request: CompletionRequest, candidate: string) => string | null;
   traceFields: typeof getLangfuseTraceMessageFields;
 }
@@ -698,6 +736,8 @@ export interface ResponseStageInput {
   response: Response;
   conversationId: string;
   agentId: string;
+  /** The API key that asked, kept with the answer it receives. */
+  keyId?: string;
   agent: { id?: string; name?: string | null; model?: string | null };
   codeEnvironmentDecision?: ConversationCodeEnvironmentDecision;
   messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
@@ -708,6 +748,8 @@ export interface ResponseStageInput {
   clientToolNames?: ReadonlySet<string>;
   /** The files the run made, once they are saved; nothing when it made none. */
   files?: () => Promise<unknown[] | undefined>;
+  /** Told once the turn is in its conversation, finished or paused. Must not throw. */
+  onStored?: (response: Response) => void;
   transport:
     | { type: 'json'; response: HttpResponse }
     | {
@@ -735,6 +777,8 @@ export interface ResponseTurnIntent {
   context: Omit<ResponseTurnWrites['context'], 'expiredAt'> & { expiredAt?: string };
   conversation: ResponseTurnWrites['conversation'];
   initialAgentId: string | null;
+  /** The start of the conversation, when its prompts are dated by it. Absent in older intents. */
+  conversationCreatedAt?: string;
   trace: {
     langfuseCentralTraceExportEnabled?: boolean;
     langfuseSampled?: boolean;
@@ -750,6 +794,7 @@ export function createResponsePersistence(
     request,
     conversationId,
     agentId,
+    keyId,
     agent,
     codeEnvironmentDecision,
     messages,
@@ -759,10 +804,12 @@ export function createResponsePersistence(
     mcpServerNames,
     clientToolNames,
     files,
-  }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport'>,
+  }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'onStored'>,
   deps: ResponsePersistenceDependencies,
 ) {
   const context = getConversationWriteContext(request);
+  /** Saved as the time the conversation starts, so its next turn is dated the same. */
+  const { conversationCreatedAt } = request;
   const resolveOutputServerNames = (result: Response): Record<string, string> | undefined =>
     mcpIdentityRoots?.length || mcpServerNames
       ? resolveResponseMcpServerNames({
@@ -781,7 +828,7 @@ export function createResponsePersistence(
       )
     : undefined;
   const conversationFields = () => {
-    const title = deps.resolveTitle(request, agent.name || 'Open Responses Conversation');
+    const title = deps.resolveTitle(request, agent.name || UNTITLED_RESPONSE);
     return {
       conversationId,
       endpoint: EModelEndpoint.agents,
@@ -854,8 +901,10 @@ export function createResponsePersistence(
         },
         conversation: conversationFields(),
         initialAgentId: agent.id === agentId ? agentId : null,
+        ...(conversationCreatedAt && { conversationCreatedAt }),
         trace: await deps.traceFields(request.config, result.id, {
           isTemporary: isTemporaryTurn(request),
+          agentId: agent.id,
         }),
         visibleOutputTokens,
         ...(attachments && { attachments }),
@@ -872,6 +921,8 @@ export function createResponsePersistence(
             result,
             parentMessageId,
             resolveOutputServerNames(result),
+            undefined,
+            keyId,
           ),
           isTemporary: isTemporaryTurn(request),
         },
@@ -882,7 +933,9 @@ export function createResponsePersistence(
       await requireResponseStorageWrite(
         deps.saveConvo(context, conversationFields(), {
           context: 'Responses API - save conversation',
+          titleSource: 'initial',
           initialAgentId: agent.id === agentId ? agentId : null,
+          ...(conversationCreatedAt && { createdAtOnInsert: new Date(conversationCreatedAt) }),
         }),
         { conversationId },
       );
@@ -903,6 +956,7 @@ export function createResponsePersistence(
       const attachments = await files?.();
       const traceFields = await deps.traceFields(request.config, result.id, {
         isTemporary: isTemporaryTurn(request),
+        agentId: agent.id,
       });
       return requireResponseStorageWrite(
         deps.saveMessage(
@@ -914,13 +968,15 @@ export function createResponsePersistence(
               result,
               parentMessageId,
               resolveOutputServerNames(result),
+              undefined,
+              keyId,
             ),
             isCreatedByUser: false,
             ...traceFields,
             sender: 'Agent',
             endpoint: EModelEndpoint.agents,
             model: agentId,
-            finish_reason: result.status === 'completed' ? 'stop' : result.status,
+            finish_reason: storedFinishReason(result),
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
             ...(attachments && { attachments }),
           },
@@ -945,7 +1001,7 @@ export function createResponsePersistence(
 
 /** Stage one shared persistence frame; the chosen terminal owner publishes after drain. */
 export function stageResponseResult(
-  { terminal, response, transport }: ResponseStageInput,
+  { terminal, response, transport, onStored }: ResponseStageInput,
   persistence: ReturnType<typeof createResponsePersistence>,
 ): void {
   terminal.stage({
@@ -956,8 +1012,14 @@ export function stageResponseResult(
       return persistence.saveOutput(result);
     },
     prepare: (result) => persistence.prepare(result),
-    afterCommit: persistence.announceCanonical,
-    afterStore: persistence.announce,
+    afterCommit: async (result) => {
+      onStored?.(result);
+      await persistence.announceCanonical(result);
+    },
+    afterStore: async (saved) => {
+      onStored?.(response);
+      await persistence.announce(saved);
+    },
     fail: (failure) => {
       if (transport.type === 'stream') return transport.fail(failure);
       sendResponsesErrorResponse(

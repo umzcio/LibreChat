@@ -29,7 +29,7 @@
         "id": "<resp:1>",
         "incomplete_details": null,
         "instructions": null,
-        "max_output_tokens": null,
+        "max_output_tokens": 8192,
         "max_tool_calls": null,
         "metadata": {},
         "model": "<agent native>",
@@ -125,7 +125,7 @@
         "id": "<resp:2>",
         "incomplete_details": null,
         "instructions": null,
-        "max_output_tokens": null,
+        "max_output_tokens": 8192,
         "max_tool_calls": null,
         "metadata": {},
         "model": "<agent native>",
@@ -413,6 +413,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:3>",
             "outputLayout": [
               {
                 "id": "<item:1>",
@@ -526,6 +527,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:3>",
             "outputLayout": [
               {
                 "id": "<item:2>",

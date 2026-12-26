@@ -4,6 +4,7 @@ import type {
   TArtifact,
   TArtifactView,
   TArtifactDetail,
+  TCopyArtifact,
   TArtifactReport,
   TUpdateArtifact,
   TArtifactLink,
@@ -33,7 +34,10 @@ export const useSaveArtifactLinkMutation = (id: string) => {
     (payload) => dataService.saveArtifactLink(id, payload),
     {
       onSuccess: (link) =>
-        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], { link }),
+        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], (state) => ({
+          ...state,
+          link,
+        })),
       onError: () => void client.invalidateQueries([QueryKeys.artifactLink, id]),
     },
   );
@@ -45,7 +49,10 @@ export const useWithdrawArtifactLinkMutation = (id: string) => {
     () => dataService.withdrawArtifactLink(id),
     {
       onSuccess: () =>
-        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], { link: null }),
+        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], (state) => ({
+          ...state,
+          link: null,
+        })),
       onError: () => void client.invalidateQueries([QueryKeys.artifactLink, id]),
     },
   );
@@ -63,6 +70,15 @@ export const usePublishArtifactMutation = (id: string) => {
         void client.invalidateQueries([QueryKeys.artifacts]);
       },
     },
+  );
+};
+
+/** Makes an artifact of the person's own from one version of this one. */
+export const useCopyArtifactMutation = (id: string) => {
+  const client = useQueryClient();
+  return useMutation<TArtifactDetail, unknown, TCopyArtifact>(
+    (payload) => dataService.copyArtifact(id, payload),
+    { onSettled: () => void client.invalidateQueries([QueryKeys.artifacts]) },
   );
 };
 

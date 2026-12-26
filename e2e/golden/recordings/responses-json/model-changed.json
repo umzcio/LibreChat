@@ -29,7 +29,7 @@
         "id": "<resp:1>",
         "incomplete_details": null,
         "instructions": null,
-        "max_output_tokens": null,
+        "max_output_tokens": 8192,
         "max_tool_calls": null,
         "metadata": {},
         "model": "<agent native>",
@@ -136,7 +136,7 @@
         "id": "<resp:3>",
         "incomplete_details": null,
         "instructions": null,
-        "max_output_tokens": null,
+        "max_output_tokens": 8192,
         "max_tool_calls": null,
         "metadata": {},
         "model": "<agent native>",
@@ -273,7 +273,7 @@
         "id": "<resp:2>",
         "incomplete_details": null,
         "instructions": null,
-        "max_output_tokens": null,
+        "max_output_tokens": 8192,
         "max_tool_calls": null,
         "metadata": {},
         "model": "<agent native>",
@@ -702,6 +702,23 @@
             "type": "text"
           }
         ],
+        "contextMeta": {
+          "calibrationRatio": "<estimate>",
+          "encoding": "o200k_base",
+          "fading": {
+            "budgetTokens": "<estimate>",
+            "masked": false,
+            "v": 2
+          },
+          "fadingTiers": [
+            {
+              "agentId": "<agent native>",
+              "budgetTokens": "<estimate>",
+              "masked": false,
+              "v": 2
+            }
+          ]
+        },
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -750,6 +767,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:5>",
             "outputLayout": [
               {
                 "id": "<item:3>",
@@ -852,6 +870,23 @@
             "type": "text"
           }
         ],
+        "contextMeta": {
+          "calibrationRatio": "<estimate>",
+          "encoding": "o200k_base",
+          "fading": {
+            "budgetTokens": "<estimate>",
+            "masked": false,
+            "v": 2
+          },
+          "fadingTiers": [
+            {
+              "agentId": "<agent native>",
+              "budgetTokens": "<estimate>",
+              "masked": false,
+              "v": 2
+            }
+          ]
+        },
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -890,6 +925,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:5>",
             "outputLayout": [
               {
                 "id": "<item:7>",
@@ -965,6 +1001,23 @@
             "type": "text"
           }
         ],
+        "contextMeta": {
+          "calibrationRatio": "<estimate>",
+          "encoding": "o200k_base",
+          "fading": {
+            "budgetTokens": "<estimate>",
+            "masked": false,
+            "v": 2
+          },
+          "fadingTiers": [
+            {
+              "agentId": "<agent native>",
+              "budgetTokens": "<estimate>",
+              "masked": false,
+              "v": 2
+            }
+          ]
+        },
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
@@ -1003,6 +1056,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:5>",
             "outputLayout": [
               {
                 "id": "<item:1>",

@@ -4,6 +4,8 @@ import type {
   TArtifactVersionRef,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { AnswerCall } from './live/desk';
+import type { Slots } from './embed/slots';
 import Loading from './Loading';
 import Notice from './Notice';
 import { cn } from '~/utils';
@@ -29,6 +31,12 @@ export interface ViewerProps {
   onRenew: () => Promise<string | undefined>;
   /** See `Frame`. */
   onFindings: (findings: TArtifactFindings, renderId: string) => void;
+  /** See `Frame`. */
+  onCall?: AnswerCall;
+  /** See `Frame`. */
+  slots: Slots;
+  /** See `Frame`. */
+  round?: number;
   /** See `Shell`. */
   onClose?: () => void;
   /** See `Shell`. */
@@ -57,6 +65,9 @@ export default function Viewer({
   address,
   onRenew,
   onFindings,
+  onCall,
+  slots,
+  round,
   onClose,
   quiet,
   lead,
@@ -80,6 +91,9 @@ export default function Viewer({
               expiresAt={address.expiresAt}
               onRenew={onRenew}
               onFindings={onFindings}
+              onCall={onCall}
+              slots={slots}
+              round={round}
               cover={cover}
             />
           </div>

@@ -1,15 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { v4 } from 'uuid';
+import { Button } from '@librechat/client';
 import type { TArtifactFindings } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { FrameLink, HostContext } from './bridge';
+import type { SlotWords, Slots } from './embed/slots';
+import type { AnswerCall } from './live/desk';
 import type { NoticeReason } from './Notice';
 import { buildHostStyleVariables, readHostTheme } from '~/hooks/MCP/styles';
 import useLocalize from '~/hooks/useLocalize';
+import { connectSlots } from './embed/slots';
 import { connectFrame } from './bridge';
+import { whenSeen } from './live/desk';
 import LinkDialog from './LinkDialog';
+import { useAway } from './focus';
 import Loading from './Loading';
 import Notice from './Notice';
+import Away from './Away';
 
 type Phase = 'loading' | 'shown' | Extract<NoticeReason, 'failed' | 'expired' | 'silent' | 'busy'>;
 
@@ -23,6 +30,12 @@ const TIMEOUT: TArtifactFindings = {
 
 /** After an answer, so that a script cannot keep a person in one dialog after another. */
 const ASK_AGAIN_MS = 1_000;
+
+/** Between two new addresses that something in the page asks for. */
+const RENEW_MS = 60_000;
+
+/** Without a click or key press somewhere in the page, a script asks by itself. */
+const isActive = (): boolean => navigator.userActivation?.isActive ?? true;
 
 const readContext = (): HostContext => ({
   theme: readHostTheme(),
@@ -43,24 +56,53 @@ export interface FrameProps {
   onFindings: (findings: TArtifactFindings, renderId: string) => void;
   /** Shown until the artifact is there for the first time, in place of a spinner. */
   cover?: ReactNode;
+  /** Answers what a live page asks for, while a person can see it. */
+  onCall?: AnswerCall;
+  /** What the page may show of other artifacts, in the places that it has for them. */
+  slots: Slots;
+  /** Loads the page again each time it is another number. */
+  round?: number;
 }
 
 /**
  * Shows one version of an artifact. Its content is a page that a model or another user wrote, so
  * it runs on an origin of its own and reaches LibreChat only through `connectFrame`.
  */
-export default function Frame({ title, url, expiresAt, onRenew, onFindings, cover }: FrameProps) {
+export default function Frame({
+  title,
+  url,
+  expiresAt,
+  onRenew,
+  onFindings,
+  cover,
+  onCall,
+  slots,
+  round = 0,
+}: FrameProps) {
   const localize = useLocalize();
+  const words = useMemo<SlotWords>(
+    () => ({
+      again: localize('com_ui_retry'),
+      absent: localize('com_ui_exhibit_embed_absent'),
+      failed: localize('com_ui_exhibit_embed_failed'),
+      strict: localize('com_ui_exhibit_embed_strict'),
+      alone: localize('com_ui_exhibit_embed_alone'),
+    }),
+    [localize],
+  );
   const frame = useRef<HTMLIFrameElement>(null);
   const end = useRef<HTMLSpanElement>(null);
   const link = useRef<FrameLink | null>(null);
   const renewed = useRef(false);
   const quietUntil = useRef(0);
+  const renewableAt = useRef(0);
   const wasShown = useRef(false);
-  const latest = useRef({ url, expiresAt, onFindings, reload: async () => {} });
+  const latest = useRef({ url, expiresAt, onFindings, words, reload: async () => {} });
   const [attempt, setAttempt] = useState(0);
   const [asked, setAsked] = useState<string | null>(null);
+  const [isRefused, setRefused] = useState(false);
   const [phase, setPhase] = useState<Phase>('loading');
+  const isAway = useAway();
 
   const reload = useCallback(async () => {
     const before = latest.current.url;
@@ -77,8 +119,8 @@ export default function Frame({ title, url, expiresAt, onRenew, onFindings, cove
     }
   }, [onRenew]);
   useLayoutEffect(() => {
-    latest.current = { url, expiresAt, onFindings, reload };
-  }, [url, expiresAt, onFindings, reload]);
+    latest.current = { url, expiresAt, onFindings, words, reload };
+  }, [url, expiresAt, onFindings, words, reload]);
 
   /** Before the browser can deliver a message of the new frame. */
   useLayoutEffect(() => {
@@ -87,8 +129,41 @@ export default function Frame({ title, url, expiresAt, onRenew, onFindings, cove
       return;
     }
     setPhase('loading');
+    setRefused(false);
     const renderId = v4();
-    const connected = connectFrame(element, url, readContext(), {
+    const onLinkRefused = () => {
+      if (isActive()) {
+        setRefused(true);
+      }
+    };
+    const onLink = (target: string) => {
+      if (isActive() && performance.now() >= quietUntil.current) {
+        setAsked((current) => current ?? target);
+      }
+    };
+    const answer = (reply: AnswerCall): AnswerCall => {
+      return async (call, signal) => {
+        await whenSeen(element, signal);
+        return reply(call, signal);
+      };
+    };
+    const { failed, again } = latest.current.words;
+    const context = { ...readContext(), places: { failed, again } };
+    const { serve } = slots;
+    const places = connectSlots(element, url, context, latest.current.words, {
+      ...slots,
+      ...(serve && { serve: (member) => answer(serve(member)) }),
+      onLink,
+      onLinkRefused,
+      onLost: () => {
+        /** The page can say so too, by itself and as often as it likes. */
+        if (isActive() && performance.now() >= renewableAt.current) {
+          renewableAt.current = performance.now() + RENEW_MS;
+          void latest.current.reload();
+        }
+      },
+    });
+    const page = connectFrame(element, url, context, {
       onShown: () => {
         renewed.current = false;
         wasShown.current = true;
@@ -110,20 +185,25 @@ export default function Frame({ title, url, expiresAt, onRenew, onFindings, cove
         }
         setPhase(isExpired ? 'expired' : 'silent');
       },
-      onLink: (target) => {
-        /** Without a click or key press somewhere in the page, a script asks by itself. */
-        const isActive = navigator.userActivation?.isActive ?? true;
-        if (isActive && performance.now() >= quietUntil.current) {
-          setAsked((current) => current ?? target);
-        }
-      },
+      onCall: onCall && answer(onCall),
+      onLink,
+      onLinkRefused,
     });
-    link.current = connected;
-    return () => {
-      link.current = null;
-      connected.close();
+    link.current = {
+      send(next) {
+        page.send({ ...next, places: context.places });
+        places.send(next);
+      },
+      close() {
+        page.close();
+        places.close();
+      },
     };
-  }, [url, attempt]);
+    return () => {
+      link.current?.close();
+      link.current = null;
+    };
+  }, [url, attempt, round, isAway, onCall, slots]);
 
   useEffect(() => {
     let last = JSON.stringify(readContext());
@@ -144,10 +224,10 @@ export default function Frame({ title, url, expiresAt, onRenew, onFindings, cove
     setAsked(null);
   }, []);
 
-  const isCovered = phase !== 'shown';
+  const isShown = phase === 'shown' && !isAway;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {!isCovered && (
+      {isShown && (
         <button
           type="button"
           onClick={() => end.current?.focus()}
@@ -156,17 +236,31 @@ export default function Frame({ title, url, expiresAt, onRenew, onFindings, cove
           {localize('com_ui_exhibit_skip')}
         </button>
       )}
-      <iframe
-        key={`${attempt}:${url}`}
-        ref={frame}
-        src={url}
-        title={title}
-        referrerPolicy="no-referrer"
-        inert={isCovered ? '' : undefined}
-        className="min-h-0 w-full flex-1 border-0"
-      />
+      {isAway ? (
+        <Away />
+      ) : (
+        <iframe
+          key={`${attempt}:${round}:${url}`}
+          ref={frame}
+          src={url}
+          title={title}
+          referrerPolicy="no-referrer"
+          inert={isShown ? undefined : ''}
+          className="min-h-0 w-full flex-1 border-0"
+        />
+      )}
       <span ref={end} tabIndex={-1} className="sr-only" />
-      {isCovered && (
+      {isRefused && isShown && (
+        <div className="border-border-light bg-surface-primary flex shrink-0 items-center gap-2 border-t py-1 ps-3 pe-1 text-sm">
+          <p role="status" className="min-w-0 grow py-1">
+            {localize('com_ui_exhibit_link_refused')}
+          </p>
+          <Button size="sm" type="button" variant="ghost" onClick={() => setRefused(false)}>
+            {localize('com_ui_close')}
+          </Button>
+        </div>
+      )}
+      {phase !== 'shown' && !isAway && (
         <div className="bg-surface-primary absolute inset-0 flex flex-col">
           {phase === 'loading' ? (
             <Loading cover={wasShown.current ? null : cover} />
@@ -175,7 +269,11 @@ export default function Frame({ title, url, expiresAt, onRenew, onFindings, cove
           )}
         </div>
       )}
-      <LinkDialog url={asked} onClose={closeLink} onClosed={() => frame.current?.focus()} />
+      <LinkDialog
+        url={asked}
+        onClose={closeLink}
+        onClosed={() => (frame.current ?? end.current)?.focus()}
+      />
     </div>
   );
 }

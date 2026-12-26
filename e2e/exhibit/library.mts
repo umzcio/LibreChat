@@ -6,6 +6,7 @@ import type {
   TArtifactVersionSummary,
 } from '../../packages/data-provider/src/types/exhibits.ts';
 import type { Fixture } from './versions.mts';
+import { createLiveRoutes } from './live.mts';
 import { fixtures } from './versions.mts';
 
 const VIEW = 1;
@@ -28,6 +29,8 @@ export interface Library {
   /** The part of LibreChat's artifact routes that the panel uses. */
   router: Router;
   find: (id: string, number: number) => Fixture | undefined;
+  /** The calls of a live version, as it declares them. */
+  callsOf: (fixture: Fixture) => object;
 }
 
 /** One of each thing that can go wrong in a page that loads. */
@@ -126,6 +129,11 @@ export function createLibrary(
     createdAt: new Date(Date.UTC(2026, 11, 1, 9) + number * DAY_MS).toISOString(),
   });
 
+  const live = createLiveRoutes((id) =>
+    Object.hasOwn(shelves, id) ? shelves[id].fixture?.live?.calls : undefined,
+  );
+  const callsOf = (fixture: Fixture | undefined) =>
+    fixture?.live?.calls ? live.declared(fixture.live.calls) : { calls: {} };
   const versionOf = (shelf: Shelf, number: number): TArtifactVersion => ({
     ...summaryOf(shelf, number),
     files: Object.entries(shelf.versions[number - 1]?.files ?? {}).map(([path, content]) => ({
@@ -133,6 +141,7 @@ export function createLibrary(
       sha256: '',
       size: Buffer.byteLength(content),
     })),
+    ...(shelf.fixture?.live && { live: callsOf(shelf.fixture) }),
   });
 
   const router = express.Router();
@@ -144,9 +153,10 @@ export function createLibrary(
     }
     next();
   });
+  router.use(live.router);
   router.get('/:id', ({ params: { id } }, res) => {
     const shelf = shelves[id];
-    const version = summaryOf(shelf, shelf.versions.length);
+    const version = versionOf(shelf, shelf.versions.length);
     res.json({ artifact: artifactOf(id, shelf), version });
   });
   router.get('/:id/versions', ({ params: { id }, query }, res) => {
@@ -203,6 +213,7 @@ export function createLibrary(
 
   return {
     router,
+    callsOf,
     find: (id, number) => {
       const version = Object.hasOwn(shelves, id) ? shelves[id].versions[number - 1] : undefined;
       return version ? { ...dashboard, ...shelves[id].fixture, files: version.files } : undefined;

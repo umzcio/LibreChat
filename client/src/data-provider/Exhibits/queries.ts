@@ -3,9 +3,12 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import type {
   TArtifact,
   TPublicArtifact,
+  TChatArtifacts,
   TArtifactAddress,
   TArtifactLinkState,
+  TArtifactHiddenPlaces,
   TArtifactList,
+  TArtifactLive,
   TArtifactView,
   TArtifactListParams,
   TArtifactVersionRef,
@@ -24,6 +27,14 @@ export const useArtifactLinkQuery = (id: string, enabled: boolean) =>
     { enabled, retry: false, refetchOnWindowFocus: false },
   );
 
+/** What visitors would not see in a version. Asked anew each time: links and rights change. */
+export const useArtifactHiddenQuery = (id: string, version: TArtifactVersionRef) =>
+  useQuery<TArtifactHiddenPlaces>(
+    [QueryKeys.artifactLink, id, 'hidden', version],
+    () => dataService.getArtifactHidden(id, version),
+    { retry: false, cacheTime: 0, refetchOnWindowFocus: false },
+  );
+
 /**
  * What a public link shows, without sign-in. Asked again only when the address ends: a new one
  * loads the page again.
@@ -39,6 +50,31 @@ export const usePublicArtifactQuery = (linkId: string) =>
       refetchOnReconnect: false,
       refetchOnWindowFocus: false,
     },
+  );
+
+/**
+ * One artifact of a shared chat. Asked each time it is opened, because the chat may have stopped
+ * sharing it, and again when the address ends.
+ */
+export const useSharedArtifactQuery = (shareId: string, artifactId: string, version: number) =>
+  useQuery<TPublicArtifact>(
+    [QueryKeys.sharedArtifact, shareId, artifactId, version],
+    () => dataService.getSharedArtifact(shareId, artifactId, version),
+    {
+      retry: false,
+      cacheTime: 0,
+      staleTime: Infinity,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+
+/** How many artifacts a chat shows up to a message, and how many of them the person may share. */
+export const useChatArtifactsQuery = (conversationId: string, targetMessageId?: string) =>
+  useQuery<TChatArtifacts>(
+    [QueryKeys.chatArtifacts, conversationId, targetMessageId],
+    () => dataService.getChatArtifacts(conversationId, targetMessageId),
+    { retry: false, keepPreviousData: false, refetchOnWindowFocus: false },
   );
 
 /** Going from the page inside the panel to the chat counts as coming back, so not each time. */
@@ -152,6 +188,22 @@ export const useManagedArtifactQuery = (id: string, enabled: boolean) =>
     { enabled, retry: false, cacheTime: 0 },
   );
 
+/** What this artifact was copied from, if this person made the copy and may still see the source. */
+export const useArtifactSourceQuery = (id: string) =>
+  useQuery<TArtifactView['source'] | null>(
+    [QueryKeys.artifact, id, 'source'],
+    async () => (await dataService.getArtifact(id)).source ?? null,
+    { retry: false, cacheTime: 0, refetchOnWindowFocus: false },
+  );
+
+/** The calls that the page of the newest version may make. */
+export const useArtifactLiveQuery = (id: string) =>
+  useQuery<TArtifactLive | null>(
+    [QueryKeys.artifact, id, 'live'],
+    async () => (await dataService.getArtifact(id)).version?.live ?? null,
+    { retry: false, cacheTime: 0, refetchOnWindowFocus: false },
+  );
+
 /** Newest first. */
 export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
   const client = useQueryClient();
@@ -173,7 +225,6 @@ export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
   );
 };
 
-/** Text as it was stored, or null for a file that is not text. */
 /** The text of a file, or `null` for one that is not text. The decoder drops a byte order mark. */
 function decode(content: ArrayBuffer): string | null {
   try {

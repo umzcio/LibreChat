@@ -3,9 +3,11 @@ import { Types } from 'mongoose';
 import { Constants, ToolEndHandler } from '@librechat/agents';
 import {
   logger,
+  escapeRegExp,
   validateSkillBody,
   validateSkillFrontmatter,
   validateSkillDescription,
+  inferSkillFileCategory,
   normalizeSkillFrontmatterKeys,
   deriveStructuredFrontmatterFields,
 } from '@librechat/data-schemas';
@@ -181,10 +183,16 @@ import {
   stripIntentLabelsFromToolDefinitions,
   INTENT_ARG,
 } from './intent';
+import {
+  keepsSkillReferences,
+  storesSkillReferences,
+  selectCodeEnvSkillFiles,
+} from '~/skills/codeEnv';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
+import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/paths';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
@@ -192,20 +200,22 @@ import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
+import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
 import { toolValidationFeedback } from './validationFeedback';
-import { explainWorkspacePathRejection } from '~/code/paths';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
+import { MCP_TOOL_NOT_SELECTED } from '~/mcp/selection';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
 import { getShutdownSignal } from '~/app/shutdown';
+import { TOOL_NOT_SELECTED } from '~/tools/scope';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
@@ -834,6 +844,8 @@ export interface ToolExecuteOptions {
 
 const MAX_READABLE_BYTES = 262_144;
 const MAX_BINARY_BYTES = 5 * 1024 * 1024;
+/** Text that only skill storage has is read in parts up to the size a skill file can have. */
+const MAX_STORED_TEXT_BYTES = DEFAULT_SKILL_IMPORT_LIMITS.maxSingleFileBytes;
 
 function truncateUtf8(value: string, maxBytes: number): string {
   const bytes = Buffer.from(value, 'utf8');
@@ -1689,10 +1701,12 @@ function splitSkillFrontmatter(content: string):
   | {
       block: string;
       body: string;
+      /** Each fence stands alone on its line, so every reader finds the same block. */
+      isFenced: boolean;
     }
   | { error: string }
   | null {
-  const trimmed = content.trim();
+  const trimmed = content.trimStart();
   if (!trimmed.startsWith('---')) {
     return null;
   }
@@ -1704,18 +1718,58 @@ function splitSkillFrontmatter(content: string):
   const afterClosing = afterOpening.slice(closingIdx + '\n---'.length);
   return {
     block: afterOpening.slice(0, closingIdx),
-    body: afterClosing.startsWith('\n') ? afterClosing.slice(1) : afterClosing,
+    body: afterClosing.replace(/^[ \t]*\r?\n/, ''),
+    isFenced: /^[ \t]*\r?\n/.test(afterOpening) && /^[ \t]*(?:\r?\n|\r?$)/.test(afterClosing),
   };
+}
+
+/**
+ * `content` with the front matter text of `stored`, fences included. An automatic edit passes when
+ * both blocks read the same as data, which comments and formatting do not show, so the edited text
+ * of the block is never stored. A stored block with a malformed fence cannot be kept either: it is
+ * written again from its values.
+ */
+function keepStoredFrontmatter(stored: string, content: string): string {
+  const before = splitSkillFrontmatter(stored);
+  const after = splitSkillFrontmatter(content);
+  if (before == null || after == null || 'error' in before || 'error' in after) {
+    return content;
+  }
+  if (!before.isFenced) {
+    const { frontmatter } = parseStructuredSkillFrontmatter(content);
+    return frontmatter ? buildSkillMdContent(frontmatter, after.body) : content;
+  }
+  const head = stored.slice(0, stored.length - before.body.length);
+  const gap = after.body === '' || head.endsWith('\n') ? '' : '\n';
+  return `${head}${gap}${after.body}`;
 }
 
 function buildSkillMdContent(frontmatter: Record<string, unknown>, body: string): string {
   const dumped = yaml.dump(frontmatter, { lineWidth: -1 }).trimEnd();
-  const normalizedBody = body.trimStart();
-  return `---\n${dumped}\n---\n${normalizedBody}`;
+  return `---\n${dumped}\n---\n${body}`;
 }
 
 function skillNameMismatchError(frontmatterName: string, skillName: string): string {
   return `${SKILL_MD} frontmatter name "${frontmatterName}" must match path skill name "${skillName}". edit_file cannot rename skills; keep the name unchanged or create a new skills/{newName}/SKILL.md.`;
+}
+
+/**
+ * Whether each boolean setting stands on a plain `key: true` line. Some readers look for the line
+ * instead of parsing the YAML, and miss a quoted key, a value on the next line or a `{ }` mapping.
+ */
+function hasPlainFlags(block: string, frontmatter: Record<string, unknown>): boolean {
+  return Object.entries(frontmatter).every(([key, value]) => {
+    const flag =
+      typeof value === 'boolean' || typeof value === 'string' ? `${value}`.toLowerCase() : '';
+    if (flag !== 'true' && flag !== 'false') {
+      return true;
+    }
+    const line = new RegExp(
+      `^\\s*${escapeRegExp(key)}\\s*:\\s*(["']?)${flag}\\1\\s*(?:#.*)?$`,
+      'i',
+    );
+    return block.split('\n').some((candidate) => line.test(candidate.trimEnd()));
+  });
 }
 
 function normalizeSkillMdContent(
@@ -1734,7 +1788,7 @@ function normalizeSkillMdContent(
         name: skillName,
         description: deriveSkillDescription(content, skillName),
       },
-      content,
+      content.trimStart(),
     );
   } else {
     const structured = parseStructuredSkillFrontmatter(content);
@@ -1751,14 +1805,25 @@ function normalizeSkillMdContent(
         error: skillNameMismatchError(frontmatterName, skillName),
       };
     }
-    frontmatter.name = skillName;
-    const frontmatterDescription =
-      typeof frontmatter.description === 'string'
-        ? frontmatter.description
-        : parsed.description || undefined;
-    frontmatter.description =
-      frontmatterDescription || deriveSkillDescription(split.body, skillName);
-    normalizedContent = buildSkillMdContent(frontmatter, split.body);
+    /** A block that names and describes the skill, and that every reader can read, is kept as
+     *  written: writing it again from its parsed values would change quoting, comments and spacing
+     *  the edit never touched. */
+    const isComplete =
+      split.isFenced &&
+      typeof frontmatter.name === 'string' &&
+      typeof frontmatter.description === 'string' &&
+      frontmatter.description !== '' &&
+      hasPlainFlags(split.block, frontmatter);
+    if (!isComplete) {
+      frontmatter.name = skillName;
+      const frontmatterDescription =
+        typeof frontmatter.description === 'string'
+          ? frontmatter.description
+          : parsed.description || undefined;
+      frontmatter.description =
+        frontmatterDescription || deriveSkillDescription(split.body, skillName);
+      normalizedContent = buildSkillMdContent(frontmatter, split.body);
+    }
   }
 
   const parsed = parseFrontmatter(normalizedContent);
@@ -2341,6 +2406,10 @@ async function handleSandboxFileFallback(
   onSuccess?: () => void,
   signal?: AbortSignal,
 ): Promise<ToolExecuteResult> {
+  /** An attached machine has no managed sandbox behind it, so a relative path is a workspace path. */
+  if (codeExecutionContext?.environmentType === 'attached' && !filePath.startsWith('/')) {
+    return handleWorkspaceFileRead(tc, filePath, options, req, codeExecutionContext, signal);
+  }
   const ext = lowercaseExtension(filePath);
   if (SANDBOX_IMAGE_EXTENSIONS.has(ext)) {
     return handleSandboxImageRead(
@@ -2595,6 +2664,7 @@ async function handleWorkspaceSearchCall(
   ) {
     return errorResult(tc, 'query, path, or max_results is invalid for workspace search.');
   }
+  const path = toWorkspaceRelativePath(args.path ?? '');
 
   try {
     const result = await options.searchWorkspace({
@@ -2604,7 +2674,7 @@ async function handleWorkspaceSearchCall(
         ? { workspace_instance_id: codeExecutionContext.codeWorkspace.workspaceInstanceId }
         : {}),
       ...(codeExecutionContext.codeWorkspace?.linkedWorktrees ? { linked_worktrees: true } : {}),
-      ...(typeof args.path === 'string' && args.path.length > 0 ? { path: args.path } : {}),
+      ...(path.length > 0 ? { path } : {}),
       max_results: Number(maxResults),
       codeApiBaseUrl: codeExecutionContext.baseUrl,
       ...attachedWorkspaceRequestLimits(codeExecutionContext),
@@ -2642,11 +2712,7 @@ async function handleWorkspaceSearchCall(
     };
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      throw explainWorkspacePathRejection(
-        error,
-        'search',
-        `workspace/${typeof args.path === 'string' ? args.path : ''}`,
-      );
+      throw explainWorkspacePathRejection(error, 'search', `workspace/${path}`);
     }
     if (signal?.aborted === true && isAbortError(error)) throw error;
     logger.warn(
@@ -2691,6 +2757,7 @@ async function handleWorkspaceListCall(
       'path, after_path, or max_results is invalid for workspace file listing.',
     );
   }
+  const path = toWorkspaceRelativePath(args.path ?? '');
 
   try {
     const result = await options.listWorkspaceFiles({
@@ -2699,7 +2766,7 @@ async function handleWorkspaceListCall(
         ? { workspace_instance_id: codeExecutionContext.codeWorkspace.workspaceInstanceId }
         : {}),
       ...(codeExecutionContext.codeWorkspace?.linkedWorktrees ? { linked_worktrees: true } : {}),
-      ...(typeof args.path === 'string' && args.path.length > 0 ? { path: args.path } : {}),
+      ...(path.length > 0 ? { path } : {}),
       ...(typeof args.after_path === 'string' && args.after_path.length > 0
         ? { after_path: args.after_path }
         : {}),
@@ -2758,11 +2825,7 @@ async function handleWorkspaceListCall(
     };
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      throw explainWorkspacePathRejection(
-        error,
-        'list',
-        `workspace/${typeof args.path === 'string' ? args.path : ''}`,
-      );
+      throw explainWorkspacePathRejection(error, 'list', `workspace/${path}`);
     }
     if (signal?.aborted === true && isAbortError(error)) throw error;
     logger.warn(
@@ -3919,6 +3982,7 @@ async function writeSkillMd({
       suggested = allowed.reason;
     } else {
       parsedContent = stored;
+      content = keepStoredFrontmatter(skill.body, content);
     }
   }
   if (reviewed && revisions && userId && suggested != null) {
@@ -4223,10 +4287,10 @@ function attachedWorkspaceAuthoringPath(
   tc: ToolCallRequest,
   filePath: string,
 ): { filePath: string } | ToolExecuteResult {
-  if (!filePath.startsWith('workspace/')) {
+  if (filePath.startsWith('/')) {
     return errorResult(tc, 'Attached environment file paths must use "workspace/{relativePath}".');
   }
-  const relativePath = filePath.slice('workspace/'.length);
+  const relativePath = toWorkspaceRelativePath(filePath);
   const pathError = invalidSandboxAuthoringPath(relativePath);
   return pathError ? errorResult(tc, pathError) : { filePath: relativePath };
 }
@@ -5344,8 +5408,21 @@ async function handleReadFileCall(
    * `/mnt/data/skills/{skillName}/{relativePath}` regardless of whether the
    * model addressed the file with or without the explicit prefix. Use this
    * canonical path in the bash-fallback hints below so they never echo a
-   * prefix-less `args.path` that points nowhere on disk. */
+   * prefix-less `args.path` that points nowhere on disk. A file that stays in
+   * skill storage has no such path, so its hints name none, or name it with the
+   * condition when only the skill's file list, not loaded here, could tell. */
   const sandboxFilePath = `/mnt/data/${SKILL_FILE_PREFIX}${skillName}/${relativePath}`;
+  const stored =
+    inferSkillFileCategory(relativePath) === 'reference' &&
+    storesSkillReferences(skill, req?.config);
+  const storedNote =
+    stored === 'scriptless'
+      ? `Files under references/ are in the code environment only if the skill has files under scripts/. If it has, invoke the skill first, then use bash to process: ${sandboxFilePath}`
+      : 'Files under references/ are not in the code environment, so bash cannot open it either.';
+  const { start_line, max_lines } = tc.args as ReadFileRangeArguments;
+  /** A stored file may have no bash route for its size, so it can be read in parts instead. */
+  const paged = stored !== false && (start_line !== undefined || max_lines !== undefined);
+  const pagingHint = `Call read_file again with start_line and max_lines to read it in parts.`;
 
   if (!getSkillFileByPath) {
     return {
@@ -5381,7 +5458,7 @@ async function handleReadFileCall(
       return {
         toolCallId: tc.id,
         status: 'success',
-        content: `Binary file (${file.mimeType}, ${file.bytes} bytes). Use bash to process: ${sandboxFilePath}`,
+        content: `Binary file (${file.mimeType}, ${file.bytes} bytes). ${stored ? storedNote : `Use bash to process: ${sandboxFilePath}`}`,
       };
     }
   }
@@ -5408,18 +5485,20 @@ async function handleReadFileCall(
 
   // Early size check from DB metadata before streaming
   const isImage = IMAGE_MIMES.has(file.mimeType);
-  if (!isImage && file.bytes > MAX_READABLE_BYTES) {
+  const readLimit = paged ? MAX_STORED_TEXT_BYTES : MAX_READABLE_BYTES;
+  if (!isImage && file.bytes > readLimit) {
+    const storedHint = file.bytes > MAX_STORED_TEXT_BYTES ? storedNote : pagingHint;
     return {
       toolCallId: tc.id,
       status: 'success',
-      content: `File "${args.path}" is too large to read directly (${file.bytes} bytes, limit: ${MAX_READABLE_BYTES}). Invoke the skill first, then use bash to read it at ${sandboxFilePath}.`,
+      content: `File "${args.path}" is too large to read directly (${file.bytes} bytes, limit: ${readLimit}). ${stored ? storedHint : `Invoke the skill first, then use bash to read it at ${sandboxFilePath}.`}`,
     };
   }
   if (isImage && file.bytes > MAX_BINARY_BYTES) {
     return {
       toolCallId: tc.id,
       status: 'success',
-      content: `File too large (${file.bytes} bytes, limit: ${MAX_BINARY_BYTES}). Use bash to process: ${sandboxFilePath}`,
+      content: `File too large (${file.bytes} bytes, limit: ${MAX_BINARY_BYTES}). ${stored ? storedNote : `Use bash to process: ${sandboxFilePath}`}`,
     };
   }
 
@@ -5448,7 +5527,7 @@ async function handleReadFileCall(
     const chunks: Uint8Array[] = [];
     // Use the larger binary limit as streaming cap; cheaper type-specific
     // checks happen after binary detection on the assembled buffer.
-    const streamLimit = MAX_BINARY_BYTES;
+    const streamLimit = paged && !isImage ? MAX_STORED_TEXT_BYTES : MAX_BINARY_BYTES;
     let streamedBytes = 0;
     for await (const chunk of stream as AsyncIterable<Uint8Array>) {
       streamedBytes += chunk.byteLength;
@@ -5463,7 +5542,7 @@ async function handleReadFileCall(
         return {
           toolCallId: tc.id,
           status: 'success',
-          content: `File "${args.path}" exceeded streaming limit (${streamLimit} bytes). Invoke the skill first, then use bash to read it at ${sandboxFilePath}.`,
+          content: `File "${args.path}" exceeded streaming limit (${streamLimit} bytes). ${stored ? storedNote : `Invoke the skill first, then use bash to read it at ${sandboxFilePath}.`}`,
         };
       }
       chunks.push(chunk);
@@ -5513,7 +5592,7 @@ async function handleReadFileCall(
       return {
         toolCallId: tc.id,
         status: 'success',
-        content: `Binary file (${file.mimeType}, ${buffer.length} bytes). Use bash to process: ${sandboxFilePath}`,
+        content: `Binary file (${file.mimeType}, ${buffer.length} bytes). ${stored ? storedNote : `Use bash to process: ${sandboxFilePath}`}`,
       };
     }
 
@@ -5544,11 +5623,11 @@ async function handleReadFileCall(
       });
     }
 
-    if (buffer.length > MAX_READABLE_BYTES) {
+    if (!paged && buffer.length > MAX_READABLE_BYTES) {
       return {
         toolCallId: tc.id,
         status: 'success',
-        content: `File too large (${buffer.length} bytes, limit: ${MAX_READABLE_BYTES}). Use bash: cat ${sandboxFilePath}`,
+        content: `File too large (${buffer.length} bytes, limit: ${MAX_READABLE_BYTES}). ${stored ? pagingHint : `Use bash: cat ${sandboxFilePath}`}`,
       };
     }
 
@@ -5686,7 +5765,10 @@ async function handleSkillToolCall(
     subagent: mergedConfigurable.executionContext != null,
   });
   const injectedMessages: InjectedMessage[] = [
-    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation, { guidance }),
+    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation, {
+      guidance,
+      storedReferences: keepsSkillReferences(skill, req?.config),
+    }),
   ];
 
   let contentText = `Skill "${args.skillName}" loaded. Follow the instructions below.`;
@@ -5719,24 +5801,32 @@ async function handleSkillToolCall(
     batchUploadCodeEnvFiles
   ) {
     let primeResult: PrimeSkillFilesResult | null = null;
+    let nothingToUpload = false;
     try {
       signal?.throwIfAborted();
-      const skillFiles = await listSkillFiles(skill._id);
-      signal?.throwIfAborted();
-      primeResult = await primeSkillFiles({
+      const skillFiles = selectCodeEnvSkillFiles(
         skill,
-        skillFiles,
-        req,
-        uploadRegistry,
-        getStrategyFunctions,
-        batchUploadCodeEnvFiles,
-        getSessionInfo,
-        checkIfActive,
-        updateSkillFileCodeEnvIds,
-        codeExecutionContext,
-        signal,
-        rateLimitBudget,
-      });
+        await listSkillFiles(skill._id),
+        req.config,
+      );
+      signal?.throwIfAborted();
+      nothingToUpload = skillFiles.length === 0;
+      primeResult = nothingToUpload
+        ? null
+        : await primeSkillFiles({
+            skill,
+            skillFiles,
+            req,
+            uploadRegistry,
+            getStrategyFunctions,
+            batchUploadCodeEnvFiles,
+            getSessionInfo,
+            checkIfActive,
+            updateSkillFileCodeEnvIds,
+            codeExecutionContext,
+            signal,
+            rateLimitBudget,
+          });
       if (primeResult) {
         /* `session_id` at the top of the artifact is the (representative)
          * execution session — ToolNode reads it for CodeSessionContext
@@ -5773,7 +5863,7 @@ async function handleSkillToolCall(
         error instanceof Error ? error.message : error,
       );
     }
-    if (!primeResult) {
+    if (!primeResult && !nothingToUpload) {
       /* Degrade loudly: without this note the model follows skill
        * instructions referencing sandbox paths that were never mounted
        * and burns turns on missing-path errors. */
@@ -6145,7 +6235,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const sourceConfigurable = configurable as Record<string, unknown> | undefined;
             const sourceReq = sourceConfigurable?.req as ServerRequest | undefined;
             const preloadedNameBlocks = new Map<ToolCallRequest, ToolExecuteResult>();
-            const allowedToolCalls: ToolCallRequest[] = [];
+            let allowedToolCalls: ToolCallRequest[] = [];
             for (const tc of toolCalls) {
               const filteredName = filteredToolArgumentsResult(tc, sourceReq, undefined);
               if (filteredName != null) {
@@ -6226,6 +6316,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const {
               loadedTools,
               mcpSignIns,
+              mcpRefused,
+              refused,
               configurable: toolConfigurable,
             } = await loadTools(
               toolNames,
@@ -6235,6 +6327,20 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               runSignal,
               executionContext,
             );
+            /* Answered here, before the executor's own tools (`skill`, `read_file`, the file
+             * tools) would run one of them without looking it up. */
+            if (refused != null) {
+              for (const tc of allowedToolCalls) {
+                if (refused.has(tc.name)) {
+                  const message = `Tool ${tc.name} not found (${TOOL_NOT_SELECTED})`;
+                  preloadedNameBlocks.set(tc, errorResult(tc, message));
+                }
+              }
+              allowedToolCalls = allowedToolCalls.filter((tc) => !refused.has(tc.name));
+              logger.warn(
+                `[ON_TOOL_EXECUTE] Tools not given to agent ${agentId ?? 'unknown'} (${TOOL_NOT_SELECTED}): ${[...refused].map((name) => `"${name}"`).join(', ')}`,
+              );
+            }
             const toolMap = new Map(loadedTools.map((t) => [t.name, t]));
             const loadedConfigurable = toolConfigurable as Record<string, unknown> | undefined;
             const authoredScopeKey = JSON.stringify(authoredScope);
@@ -8111,11 +8217,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   const tool = toolMap.get(tc.name);
 
                   if (!tool) {
+                    const reason = mcpRefused?.has(tc.name) ? ` (${MCP_TOOL_NOT_SELECTED})` : '';
                     const missingToolResult: ToolExecuteResult = {
                       toolCallId: tc.id,
                       status: 'error' as const,
                       content: '',
-                      errorMessage: `Tool ${tc.name} not found`,
+                      errorMessage: `Tool ${tc.name} not found${reason}`,
                     };
                     const filteredMissingTool = filteredToolOutputResult(
                       tc,
@@ -8126,7 +8233,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return filteredMissingTool;
                     }
                     logger.warn(
-                      `[ON_TOOL_EXECUTE] Tool "${tc.name}" not found. Available: ${[...toolMap.keys()].map((k) => `"${k}"`).join(', ')}`,
+                      `[ON_TOOL_EXECUTE] Tool "${tc.name}" not found${reason}. Available: ${[...toolMap.keys()].map((k) => `"${k}"`).join(', ')}`,
                     );
                     return missingToolResult;
                   }

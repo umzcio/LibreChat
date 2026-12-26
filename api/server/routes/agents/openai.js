@@ -28,6 +28,7 @@ const {
   createRemoteModeration,
   admitChatCompletionOutputProtection,
   createStoredChatReader,
+  createChatContinuationCheck,
 } = require('@librechat/api');
 const {
   OpenAIChatCompletionController,
@@ -37,10 +38,10 @@ const {
 const {
   checkBan,
   agentRunLimiters,
-  configMiddleware,
   agentRunConcurrency,
   agentEventUserLimiter,
   requireTermsAcceptance,
+  strictConfigMiddleware,
 } = require('~/server/middleware');
 const {
   enqueueAgentTrigger,
@@ -53,6 +54,7 @@ const {
   requireRemoteAgentAuth,
   checkRemoteAgentsFeature,
 } = require('./middleware');
+const backgroundSignIn = require('~/server/services/BackgroundSignIn');
 const db = require('~/models');
 
 const router = express.Router();
@@ -65,6 +67,7 @@ const eventBindingHandlers = createAgentEventBindingHandlers({
   getConvo: db.getConvo,
   getBinding: db.getAgentEventBinding,
   getMessage: db.getMessage,
+  findKeyAnswer: db.findKeyAnswer,
   deleteConvos: db.deleteConvos,
   reserveThread: db.reserveSubagentThread,
 });
@@ -73,7 +76,7 @@ router.use(preAuthTenantMiddleware);
 router.use(requireRemoteAgentAuth);
 router.use(checkBan);
 router.use(requireTermsAcceptance);
-router.use(configMiddleware);
+router.use(strictConfigMiddleware);
 router.use(checkRemoteAgentsFeature);
 router.use(keyRunContext);
 
@@ -139,6 +142,8 @@ router.post(
   ...agentRunLimiters,
   admitChatCompletionOutputProtection,
   checkAgentPermission,
+  createChatContinuationCheck({ findKeyAnswer: db.findKeyAnswer }),
+  backgroundSignIn.attach,
   createRemoteModeration('chat.completions', process.env),
   agentRunConcurrency.admit,
   agentRunConcurrency.run(OpenAIChatCompletionController),
